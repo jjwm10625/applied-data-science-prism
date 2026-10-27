@@ -1,2 +1,3 @@
--r pipeline/requirements-tested.txt
-joblib>=1.2,<2
+pandas
+numpy
+pyarrow

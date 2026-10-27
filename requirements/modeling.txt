@@ -1,3 +1,0 @@
--r ../requirements.txt
-xgboost>=1.7,<3
-catboost>=1.2,<2

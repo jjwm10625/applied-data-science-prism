@@ -1,125 +1,63 @@
-# Prism | HiLingual
+# HiLingual 사용자 이탈 예측 전처리
 
-**Applied Data Science · Fall 2026**
+Amplitude 이벤트를 사용자별 일간 활동과 이탈 예측용 Feature로 변환하는 프로젝트입니다. 현재 범위는 전처리, Feature·라벨 생성 및 검증 코드이며 모델 학습 성능은 확인하지 않았습니다.
 
-사용자 행동 로그 기반 이탈 위험 예측 및 개인화 재참여 알림 시스템
+## 1. Amplitude 원본 데이터 분석
 
----
+입력은 `export_data/734177/*.json.gz`의 줄 단위 JSON 이벤트입니다. 현재 코드는 `amplitude_id`, `event_time`, `event_type`, `session_id`, `uuid`를 사용합니다. 로컬에는 ID 연결 관계, 사용자 및 이벤트 분포를 살펴보는 탐색 코드가 있으나 이 저장소에는 실행 파이프라인에 필요한 세 Python 파일만 포함합니다. 원본 데이터와 개별 사용자 식별값은 포함하지 않습니다.
 
-## 01. Overview
+## 2. user_id 누락 문제와 사용자 식별
 
-HiLingual 사용자의 행동 로그를 분석하여 향후 7일간의 활동 미관측 위험을 예측하고, 개인별 이용 패턴에 맞는 재참여 알림을 제공하는 프로젝트입니다.
+원본 `user_id` 누락 문제에 대응하여 전처리는 `amplitude_id`를 문자열로 변환해 출력의 `user_id` 컬럼에 저장합니다. 이 컬럼은 서비스의 원본 `user_id`와 의미가 다릅니다. 누락률이나 ID 매핑 정확도는 이번 작업에서 측정하지 않았습니다. 하나의 사용자가 여러 Amplitude ID를 갖는 경우 등 식별 통합의 적절성은 추가 검증이 필요합니다.
 
-Amplitude 데이터를 기반으로 사용자별 활동 빈도, 최근 접속 시점, 기능 이용 패턴을 분석하고, 머신러닝을 활용해 이탈 위험도를 산출합니다.
+## 3. 이벤트 정제 및 일간 활동 생성
 
-> 이탈 여부는 수집 안정성을 가정한 향후 7일간의 활동 관측 여부를 기반으로 정의한 대리 라벨(Proxy Label)이며, 실제 미접속이나 서비스 탈퇴가 확인됐다는 의미는 아닙니다.
+`preprocess.py`는 ID·시간이 없는 이벤트를 제외하고 UUID가 있는 이벤트의 중복을 제거합니다. UUID가 없는 이벤트는 중복 제거 대상이 아닙니다. 시간대가 없는 입력 시간은 UTC로 해석하며 KST로 변환합니다. 현재 분석 기간 설정은 KST `2025-10-08`부터 `2026-10-26`까지입니다.
 
-## 02. Key Features
+일간 활동에는 이벤트 수, 유효 세션 수(`None`, `-1` 제외), 일기·단어장·발음·소셜 기능별 이벤트 수가 들어갑니다. 기능 분류는 코드의 이벤트명 목록을 기준으로 합니다.
 
-| 기능 | 설명 |
-|:---|:---|
-| Data Preprocessing | Amplitude 행동 로그 정제 및 사용자 단위 집계 |
-| Feature Engineering | 7·14·21·28일 관찰 기간별 Feature 생성 |
-| Churn Prediction | 머신러닝 기반 향후 7일 활동 미관측 위험 예측 |
-| Model Evaluation | 모델별·관찰 기간별 성능 비교 |
-| Personalization | 사용자별 이용 요일·시간대 및 선호 기능 분석 |
-| Notification | 개인화 알림 문구·발송 시점·이동 화면 결정 |
+출력은 `processed_kst/clean_events.parquet`, `processed_kst/daily_activity.parquet`입니다. 전처리를 다시 실행하면 이 두 파일은 덮어써지므로 필요한 결과는 먼저 별도 보관해야 합니다.
 
-## 03. Tech Stack
+## 4. 7·14·21·28일 Feature
 
-| 분야 | 기술 |
-|:---|:---|
-| Language | Python, Swift |
-| Data | Amplitude, pandas, NumPy |
-| Machine Learning | scikit-learn, XGBoost, CatBoost |
-| iOS | SwiftUI, UserNotifications, Deep Link |
-| Collaboration | Git, GitHub |
+`build_churn_features.py`는 기준일 직전 7·14·21·28일의 활동량 합계 및 활동 일수, 마지막 활동 이후 경과일(`recency_days`)을 생성합니다. 활동이 없는 날은 0으로 채우고 기준일 당일은 Feature에서 제외합니다.
 
-일부 기능과 기술은 구현 및 검증 예정입니다. 실제 데이터 모델 학습·성능 평가와 iOS Dev 앱 연동 검증은 아직 수행하지 않았습니다.
+## 5. 기준일 및 향후 7일 이탈 라벨
 
-## 04. Project Structure
+현재 Feature 코드의 데이터 기간 설정은 `2025-10-26`부터 `2026-10-26`까지입니다. 과거 28일과 향후 7일을 확보하도록 기준일 후보를 `2025-11-23`부터 `2026-10-19`까지 설정합니다. 사용자 최초 활동 다음 날 이후만 허용하고, 기본적으로 최근 28일에 활동한 사용자만 포함합니다.
 
-```text
-applied-data-science-prism/
-├── pipeline/             # 데이터 전처리 및 필수 검증
-├── src/prism/
-│   ├── load_data.py      # 데이터 로드
-│   ├── split.py          # 데이터 분할
-│   ├── train.py          # 모델 학습
-│   ├── predict.py        # 이탈 위험 예측
-│   ├── evaluate.py       # 성능 평가
-│   ├── personalize.py    # 개인화 분석
-│   ├── export_ios.py     # iOS 연동 데이터 생성
-│   └── legacy.py         # 기존 전처리 함수 재사용
-├── configs/              # 실행 설정
-├── requirements/         # 추가 의존성
-├── data/                 # 원본 데이터 (Git 제외)
-├── outputs/              # 전처리 결과 (Git 제외)
-├── models/               # 학습 모델 (Git 제외)
-├── results/              # 평가 결과 (Git 제외)
-└── README.md
-```
+기준일 다음 날부터 7일간 이벤트가 없으면 `churn_label=1`, 있으면 `0`입니다. 기준일 당일은 라벨 구간에도 포함하지 않습니다. 이는 활동 부재에 따른 운영상 정의이며 영구 이탈 여부를 확정하는 것은 아닙니다.
 
-## 05. Getting Started
+**기준일 선정 방식은 개선 중입니다.** 사용자별 관찰 기간, 반복 샘플의 편향, 최근 활동 조건과 이탈 정의는 추가 논의가 필요합니다.
 
-### Installation
+출력은 `processed_kst/churn_features.parquet`입니다. 기존 파일이 있으면 `_v2`, `_v3` 등 새 이름으로 저장합니다.
+
+## 6. 실행 방법
+
+Python 3.9 이상과 Parquet 처리를 위한 pyarrow가 필요합니다. 의존성 버전은 고정하지 않았으며 별도 재현 환경 검증은 필요합니다.
 
 ```bash
-git clone --branch develop https://github.com/jjwm10625/applied-data-science-prism.git
-cd applied-data-science-prism
-
 python3 -m venv .venv
 source .venv/bin/activate
-
 python -m pip install -r requirements.txt
-python -m pip install -e .
+# 승인된 로컬 원본 데이터를 export_data/734177/에 배치
+python preprocess.py
+python build_churn_features.py
+python validate_features.py
 ```
 
-모델링에 필요한 추가 의존성은 다음과 같이 설치합니다.
+**실행 전 기간 설정을 확인해야 합니다.** 전처리 시작일은 `2025-10-08`, Feature 코드의 허용 시작일은 `2025-10-26`입니다. 전처리 결과에 10월 26일 이전 이벤트가 포함되면 Feature 생성의 기간 검증이 실패합니다. 실제 수집 범위를 확인하여 관련 코드의 기간 설정을 일치시키는 작업이 필요합니다. 이번 저장소 교체에서는 기존 Python 기능과 상수를 변경하지 않았습니다.
 
-```bash
-python -m pip install -r requirements/modeling.txt
-```
+`validate_features.py`는 일간 데이터 및 Feature의 중복·결측·기간·활동 조건을 검사하고, 최대 1,000개 샘플의 Feature 및 라벨을 일간 데이터로 다시 계산합니다. 원본 이벤트 의미와 시간대 해석은 별도 검증 대상입니다. 검증 코드는 기본 `churn_features.parquet`만 읽으므로 버전이 붙은 결과를 자동 선택하지 않습니다. 샘플 불일치는 FAIL로 출력하지만 비정상 종료 코드를 보장하지 않으므로 출력도 확인해야 합니다.
 
-### Run
+## 7. 현재 진행 상황과 개선 예정 사항
 
-```bash
-# 데이터 전처리
-python pipeline/run.py
+- 전처리, 일간 활동 생성, 7·14·21·28일 Feature 및 향후 7일 라벨 생성 코드가 작성되어 있습니다.
+- 검증 코드가 작성되어 있으며 이번 업로드 준비에서는 Python 구문 검사만 수행했습니다. 전체 데이터 처리 성공이나 검증 PASS를 확인한 것으로 해석하면 안 됩니다.
+- 기간 상수 일치, 기준일 선정 정책 개선, 사용자 식별 및 이벤트 분류 검증이 필요합니다.
+- 데이터 마지막 날의 수집 완전성, 신규 사용자 관찰 기간, 사용자 및 시간 기준 학습·평가 분리와 누출 방지를 검토할 예정입니다.
+- 대규모 이벤트를 메모리에 누적하는 방식의 성능 개선과 의존성 버전 고정이 필요합니다.
 
-# 새 실행 결과를 모델링 CSV로 변환
-python pipeline/export_modeling_csv.py outputs/<새_실행_ID>
+## 8. 데이터와 인증 정보 관리
 
-# 모델 학습
-python -m prism.train --output models/experiment_001
-
-# 모델 평가
-python -m prism.evaluate \
-  --predictions models/experiment_001 \
-  --output results/evaluation
-```
-
-데이터는 Git에 포함하지 않습니다. 모델링에는 별도 전달받은 `outputs/final/handoff/`가 필요하며, 전체 전처리 재실행에는 기존 원본·비교 기준·가명 비밀키가 추가로 필요합니다.
-
-학습 전 `configs/split.example.json`에 팀이 합의한 시간 분할 날짜를 설정합니다. 기간별 동일 표본·분할을 사용하고 변환은 학습 데이터에만 fit합니다. 새 출력 폴더를 사용하여 기존 결과를 보존합니다.
-
-## 06. Documentation
-
-| 문서 | 설명 |
-|:---|:---|
-| [Preprocessing](pipeline/README.md) | 데이터 전처리 및 데이터 해석·검증 기준 |
-
-## 07. Team Members
-
-**Team Prism — 프리즘**
-
-| 이름 | 역할 | 담당 업무 |
-|:---|:---|:---|
-| 이다은 | Modeling | 모델 학습 및 최적화 |
-| 조영서 | Data & iOS | 데이터 수집·전처리·Feature 생성 및 iOS 구현 |
-| 박주현 | Evaluation | 모델 평가 및 결과 시각화 |
-| 진하연 | Writing | 보고서 및 발표 자료 제작 |
-
----
-
-**Applied Data Science · Fall 2026 | Team Prism**
+원본·처리 데이터, 압축 파일, `.env`, 인증 키, 가상환경 및 캐시는 `.gitignore`로 제외합니다. 데이터는 로컬에서만 관리하며 저장소에 커밋하지 않습니다.
