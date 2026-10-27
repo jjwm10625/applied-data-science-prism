@@ -7,6 +7,23 @@
 !/results/.gitkeep
 /archive/
 .pseudonym_key
+.DS_Store
+
+# HiLingual raw, derived, and local credential data
+/export_data/
+/export/
+/zips/
+/processed/
+/processed_kst/*
+!/processed_kst/.gitkeep
+*.json.gz
+*.jsonl
+*.ndjson
+credentials*
+.aws/
+.netrc
+download_all_amplitude.sh
+
 .env
 .env.*
 !.env.example
@@ -35,7 +52,6 @@ dist/
 .pytest_cache/
 .coverage
 htmlcov/
-.DS_Store
 .vscode/
 .idea/
 .streamlit/secrets.toml

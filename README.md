@@ -103,13 +103,41 @@ python -m prism.evaluate \
 
 학습 전 `configs/split.example.json`에 팀이 합의한 시간 분할 날짜를 설정합니다. 기간별 동일 표본·분할을 사용하고 변환은 학습 데이터에만 fit합니다. 새 출력 폴더를 사용하여 기존 결과를 보존합니다.
 
-## 06. Documentation
+## 06. HiLingual Preprocessing
+
+The preprocessing scripts are run from the repository root. They expect approved
+local Amplitude exports under `export_data/734177/` and write derived data under
+`processed_kst/`. Raw and derived data remain local and are not committed.
+
+```bash
+# Build cleaned events and daily activity
+python src/preprocessing/preprocess.py
+
+# Build churn features and the seven-day proxy label
+python src/preprocessing/build_churn_features.py
+python src/preprocessing/validate_features.py
+
+# Build personalized notification and weekday timing features
+python src/preprocessing/build_notification_features.py
+python src/preprocessing/add_weekday_hours.py
+```
+
+The churn pipeline uses seven-, 14-, 21-, and 28-day activity windows and
+defines the proxy label from activity observed during the following seven days.
+The notification scripts derive user-level feature, weekday, and preferred-hour
+signals from the cleaned events. Existing local outputs may be overwritten by
+these scripts, so preserve any result that must be retained before rerunning.
+
+Inspection scripts are in `src/preprocessing/inspection/` and can be run from
+the repository root when their documented local input data is available.
+
+## 07. Documentation
 
 | 문서 | 설명 |
 |:---|:---|
 | [Preprocessing](pipeline/README.md) | 데이터 전처리 및 데이터 해석·검증 기준 |
 
-## 07. Team Members
+## 08. Team Members
 
 **Team Prism — 프리즘**
 
