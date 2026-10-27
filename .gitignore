@@ -26,3 +26,6 @@ __pycache__/
 .pytest_cache/
 .ipynb_checkpoints/
 .DS_Store
+
+# 인증 정보가 포함된 로컬 수집 스크립트
+download_all_amplitude.sh

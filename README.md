@@ -4,7 +4,7 @@ Amplitude 이벤트를 사용자별 일간 활동과 이탈 예측용 Feature로
 
 ## 1. Amplitude 원본 데이터 분석
 
-입력은 `export_data/734177/*.json.gz`의 줄 단위 JSON 이벤트입니다. 현재 코드는 `amplitude_id`, `event_time`, `event_type`, `session_id`, `uuid`를 사용합니다. 로컬에는 ID 연결 관계, 사용자 및 이벤트 분포를 살펴보는 탐색 코드가 있으나 이 저장소에는 실행 파이프라인에 필요한 세 Python 파일만 포함합니다. 원본 데이터와 개별 사용자 식별값은 포함하지 않습니다.
+입력은 `export_data/734177/*.json.gz`의 줄 단위 JSON 이벤트입니다. 현재 코드는 `amplitude_id`, `event_time`, `event_type`, `session_id`, `uuid`를 사용합니다. 전처리·Feature 생성·검증 코드는 `src/preprocessing/`, ID 연결 관계 및 사용자·이벤트 분포 탐색 코드는 그 아래 `inspection/`에 모았습니다. 원본 데이터와 개별 사용자 식별값은 포함하지 않습니다.
 
 ## 2. user_id 누락 문제와 사용자 식별
 
@@ -36,14 +36,16 @@ Amplitude 이벤트를 사용자별 일간 활동과 이탈 예측용 Feature로
 
 Python 3.9 이상과 Parquet 처리를 위한 pyarrow가 필요합니다. 의존성 버전은 고정하지 않았으며 별도 재현 환경 검증은 필요합니다.
 
+모든 명령은 프로젝트 최상위 `hilingual-data/`에서 실행합니다. 스크립트가 있는 하위 폴더로 이동하면 상대 데이터 경로가 달라집니다.
+
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install -r requirements.txt
 # 승인된 로컬 원본 데이터를 export_data/734177/에 배치
-python preprocess.py
-python build_churn_features.py
-python validate_features.py
+python src/preprocessing/preprocess.py
+python src/preprocessing/build_churn_features.py
+python src/preprocessing/validate_features.py
 ```
 
 **실행 전 기간 설정을 확인해야 합니다.** 전처리 시작일은 `2025-10-08`, Feature 코드의 허용 시작일은 `2025-10-26`입니다. 전처리 결과에 10월 26일 이전 이벤트가 포함되면 Feature 생성의 기간 검증이 실패합니다. 실제 수집 범위를 확인하여 관련 코드의 기간 설정을 일치시키는 작업이 필요합니다. 이번 저장소 교체에서는 기존 Python 기능과 상수를 변경하지 않았습니다.
@@ -61,3 +63,45 @@ python validate_features.py
 ## 8. 데이터와 인증 정보 관리
 
 원본·처리 데이터, 압축 파일, `.env`, 인증 키, 가상환경 및 캐시는 `.gitignore`로 제외합니다. 데이터는 로컬에서만 관리하며 저장소에 커밋하지 않습니다.
+
+## 9. 폴더 구조와 담당 범위
+
+```text
+hilingual-data/
+├── src/
+│   ├── preprocessing/                  # 전처리 담당 코드
+│   │   ├── preprocess.py               # 이벤트 정제·KST 일간 집계
+│   │   ├── build_churn_features.py      # Feature 및 이탈 라벨 생성
+│   │   ├── validate_features.py         # Feature·라벨 검증
+│   │   ├── inspection/                 # 데이터 탐색·전처리 결과 분석
+│   │   │   ├── inspect_events.py
+│   │   │   ├── inspect_users.py
+│   │   │   ├── inspect_identity.py
+│   │   │   ├── inspect_activity.py
+│   │   │   ├── inspect_event_categories.py
+│   │   │   └── analyze_churn.py
+│   │   └── acquisition/                # 로컬 수집 스크립트, 업로드 제외
+│   └── modeling/                       # 향후 모델 학습·예측·평가, 현재 구현 없음
+├── configs/                            # 향후 설정 파일
+├── notebooks/                          # 향후 탐색 노트북
+├── tests/                              # 향후 자동 테스트
+├── docs/                               # 작업 문서
+├── reports/figures/                     # 향후 분석 보고서·시각화
+├── models/                             # 향후 학습 모델 산출물
+├── export_data/                        # 원본 데이터, 로컬 전용
+├── export/                             # 기존 압축 데이터, 로컬 전용
+├── zips/                               # 다운로드 압축 데이터, 로컬 전용
+├── processed/                          # 기존 전처리 결과, 로컬 전용
+├── processed_kst/                      # KST 전처리·Feature 결과, 로컬 전용
+├── README.md
+├── requirements.txt
+└── .gitignore
+```
+
+`src/preprocessing/`에서 모델 입력 데이터까지 준비하고, 향후 `src/modeling/`에서 이를 받아 학습·예측·평가합니다. `src/modeling/`은 코드용이고 최상위 `models/`는 학습된 모델 파일 저장용입니다. 빈 폴더는 Git에 추적되지 않으므로 `.gitkeep` 파일로 폴더 구조를 유지합니다.
+
+탐색 스크립트도 최상위 폴더에서 실행합니다. 예: `python src/preprocessing/inspection/inspect_events.py`. `inspect_event_categories.py`는 기존 `processed/clean_events.parquet`를 읽으며, `analyze_churn.py`는 `processed_kst/`를 읽습니다. `inspect_identity.py`에는 사용자 수 상수가 남아 있어 분석 결과를 해석할 때 확인이 필요합니다. 탐색 코드와 전처리 코드의 시간대 처리도 같다고 가정하면 안 됩니다.
+
+`src/preprocessing/acquisition/download_all_amplitude.sh`는 인증 정보가 포함된 기존 로컬 파일이므로 Git 업로드에서 제외합니다. 필요할 때 최상위 폴더에서 `bash src/preprocessing/acquisition/download_all_amplitude.sh`로 실행합니다.
+
+이번 폴더 정리에서는 스크립트 내용과 데이터 위치를 보존했습니다. 구조는 [Cookiecutter Data Science](https://cookiecutter-data-science.drivendata.org/)의 코드·데이터·모델 산출물 분리 방식을 참고해 현재 팀 역할에 맞게 단순화했습니다.
