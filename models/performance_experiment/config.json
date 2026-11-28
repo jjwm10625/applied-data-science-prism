@@ -1,0 +1,214 @@
+{
+  "prediction": "Probability of no activity on days t+1 through t+7",
+  "algorithm": "Weighted average of 5 XGBoost and 5 CatBoost models",
+  "selection_metric": "Validation ROC-AUC",
+  "feature_count": 58,
+  "feature_columns": [
+    "active_days_7b",
+    "learning_days_7b",
+    "diary_count_7b",
+    "vocabulary_count_7b",
+    "pronunciation_count_7b",
+    "social_count_7b",
+    "session_count_7b",
+    "learning_ratio_7",
+    "active_days_14b",
+    "learning_days_14b",
+    "diary_count_14b",
+    "vocabulary_count_14b",
+    "pronunciation_count_14b",
+    "social_count_14b",
+    "session_count_14b",
+    "learning_ratio_14",
+    "active_days_21b",
+    "learning_days_21b",
+    "diary_count_21b",
+    "vocabulary_count_21b",
+    "pronunciation_count_21b",
+    "social_count_21b",
+    "session_count_21b",
+    "learning_ratio_21",
+    "active_days_28b",
+    "learning_days_28b",
+    "diary_count_28b",
+    "vocabulary_count_28b",
+    "pronunciation_count_28b",
+    "social_count_28b",
+    "session_count_28b",
+    "learning_ratio_28",
+    "recency_윈도우밖",
+    "recency_log",
+    "hist_churn",
+    "hist_label_mean",
+    "last_label",
+    "hist_n",
+    "has_hist",
+    "hist_act",
+    "hist_ses",
+    "dev_act",
+    "dev_ses",
+    "has_base",
+    "longest_active_run",
+    "longest_inactive_run",
+    "active_run_count",
+    "observed_span_days",
+    "matured_rate_56d",
+    "matured_count_log_56d",
+    "matured_rate_84d",
+    "matured_count_log_84d",
+    "matured_rate_all",
+    "matured_count_log_all",
+    "matured_recent_minus_all",
+    "known_churn_run_log",
+    "last_known_nonchurn_age_log",
+    "has_known_nonchurn"
+  ],
+  "xgboost_weight": 0.8,
+  "catboost_weight": 0.2,
+  "train_prior": 0.7858446452081537,
+  "recency_fill": 11.638023032339099,
+  "splits": {
+    "train": [
+      "2026-01-01",
+      "2026-05-24"
+    ],
+    "val": [
+      "2026-06-08",
+      "2026-07-08"
+    ],
+    "test": [
+      "2026-07-23",
+      "2026-10-12"
+    ]
+  },
+  "operating_threshold": null,
+  "validation_threshold_candidates": {
+    "validation_f1_max": 0.42999999999999994,
+    "validation_precision_recall_gap_min": 0.72
+  },
+  "python": "3.11.1",
+  "packages": {
+    "numpy": "2.4.6",
+    "pandas": "3.1.1",
+    "scikit-learn": "1.9.1",
+    "xgboost": "3.2.0",
+    "catboost": "1.2.10"
+  },
+  "data_sha256": "35700cfc324edab12e27968113640f0ea36632420c1698bffbcd20a8c4809c6c",
+  "daily_sha256": "c770639150e2bcc422dac08f424d73dadac0ba9cda52f21d5b5e61616293f1e6",
+  "fixed_parameters": {
+    "xgboost": {
+      "n_estimators": 300,
+      "max_depth": 4,
+      "learning_rate": 0.05,
+      "subsample": 0.8,
+      "colsample_bytree": 0.8,
+      "min_child_weight": 20,
+      "tree_method": "hist",
+      "n_jobs": -1,
+      "verbosity": 0
+    },
+    "catboost": {
+      "iterations": 400,
+      "depth": 6,
+      "learning_rate": 0.05,
+      "verbose": false,
+      "allow_writing_files": false
+    }
+  },
+  "expected_input_sha256": {
+    "train": "b6c4c9009f70929479a6284fc10d0ace299c2bd6bd03c73ed5fca2feb0cf6768",
+    "val": "461d445ff55032dbf52934f1c532c05c99477a502bad9b19657b8f90d340f290"
+  },
+  "limitations": [
+    "Previously inspected Test, not a fresh independent final holdout",
+    "Requires sequential availability of matured user labels; never use current/future labels",
+    "First observed activity is not signup; new-user performance not separately established",
+    "Probability calibration and operational notification threshold are not finalized"
+  ],
+  "experiment_id": "long_history_ensemble_58_20261128",
+  "status": "personal_experiment_pending_team_review",
+  "experiment_date": "2026-11-28",
+  "common_sha256": "0a5def840a17da5684e5d176aa08f7db4166d568376ad98fc7e645a464c5b6f3",
+  "reference_metrics": {
+    "val": {
+      "AUC": 0.8101193872507818,
+      "AP": 0.9374329271160864,
+      "rows": 49560
+    },
+    "test": {
+      "AUC": 0.8106012651798664,
+      "AP": 0.9324253864398727,
+      "rows": 95150
+    }
+  },
+  "components": [
+    {
+      "model": "xgboost",
+      "seed": 0,
+      "weight": 0.16,
+      "model_file": "models/xgboost_seed0.ubj"
+    },
+    {
+      "model": "xgboost",
+      "seed": 1,
+      "weight": 0.16,
+      "model_file": "models/xgboost_seed1.ubj"
+    },
+    {
+      "model": "xgboost",
+      "seed": 2,
+      "weight": 0.16,
+      "model_file": "models/xgboost_seed2.ubj"
+    },
+    {
+      "model": "xgboost",
+      "seed": 3,
+      "weight": 0.16,
+      "model_file": "models/xgboost_seed3.ubj"
+    },
+    {
+      "model": "xgboost",
+      "seed": 4,
+      "weight": 0.16,
+      "model_file": "models/xgboost_seed4.ubj"
+    },
+    {
+      "model": "catboost",
+      "seed": 0,
+      "weight": 0.039999999999999994,
+      "model_file": "models/catboost_seed0.cbm"
+    },
+    {
+      "model": "catboost",
+      "seed": 1,
+      "weight": 0.039999999999999994,
+      "model_file": "models/catboost_seed1.cbm"
+    },
+    {
+      "model": "catboost",
+      "seed": 2,
+      "weight": 0.039999999999999994,
+      "model_file": "models/catboost_seed2.cbm"
+    },
+    {
+      "model": "catboost",
+      "seed": 3,
+      "weight": 0.039999999999999994,
+      "model_file": "models/catboost_seed3.cbm"
+    },
+    {
+      "model": "catboost",
+      "seed": 4,
+      "weight": 0.039999999999999994,
+      "model_file": "models/catboost_seed4.cbm"
+    }
+  ],
+  "selection_record": {
+    "criterion": "Validation ROC-AUC",
+    "xgboost_weight": 0.8,
+    "catboost_weight": 0.2,
+    "fixed_before_test": true,
+    "original_selection_sha256": "de116446be873364bd1b1a73ba13b56e83d1867488e99df72b729edabce5e5f1"
+  }
+}
