@@ -20,12 +20,45 @@
 
 모델·피처·가중치를 Validation에서 고정한 후 기존 팀 Test 95,150행을 평가했습니다. 이전에도 확인했던 Test이므로 독립적인 최종 검증으로 표현하지 않습니다. 두 표는 seed 하나의 지표와 실제 혼합 확률의 지표로 계산 방식이 다릅니다.
 
+### 동일한 58개 피처로 네 모델 및 앙상블 재학습 비교
+
+`compare_models.py`를 실제 전처리 데이터에서 실행했습니다. Logistic Regression은 1회, Random Forest·XGBoost·CatBoost는 각각 seed 0~4로 학습했습니다. 동일한 관측 행·피처·사용자 가중치를 적용했고, 각 모델의 고정 설정을 사용했습니다. 네 모델에 동등한 튜닝을 수행했다는 의미는 아닙니다.
+
+| 구성 | 학습 모델 수 | Validation ROC-AUC | Test ROC-AUC | Validation AP | Test AP |
+|---|---:|---:|---:|---:|---:|
+| Logistic Regression | 1 | 0.804303 | 0.807001 | 0.934468 | 0.931002 |
+| Random Forest 평균 확률 | 5 | 0.806485 | 0.809280 | 0.935249 | 0.930576 |
+| XGBoost 평균 확률 | 5 | 0.810073 | 0.810575 | 0.937447 | 0.932279 |
+| CatBoost 평균 확률 | 5 | 0.809518 | 0.809467 | 0.936824 | 0.932484 |
+| XGBoost 80% + CatBoost 20% | 10 | **0.810119** | **0.810601** | 0.937433 | 0.932425 |
+
+위 값은 각 Seed 지표의 산술평균이 아니라, Seed별 예측 확률을 평균한 뒤 평가한 결과입니다. 앙상블은 기존 혼합 비율을 고정해 평가했으며, 기존 Validation·Test AUC와 AP가 재현되었습니다. Test 점수를 보고 혼합 비율이나 Seed를 다시 선택하지 않았습니다.
+
+확인된 사실:
+
+- XGBoost 평균 확률만으로도 기존 팀 Test ROC-AUC 0.81을 넘었습니다.
+- 앙상블의 XGBoost 대비 AUC 차이는 Validation 약 +0.000046, Test 약 +0.000027입니다.
+- 이 작은 차이의 통계적 유의성을 검증한 것은 아닙니다.
+
+팀 검토 후보는 Validation AUC가 가장 높은 고정 앙상블과, 구성 모델 수가 절반인 XGBoost 평균 확률입니다. 실제 추론 시간은 비교하지 않았으며, Test가 높은 개별 Seed를 골라 채택하지 않습니다. 모델 채택 및 알림 발송 임계값은 아직 확정하지 않았습니다.
+
+이번 비교의 F1용 임계값은 각 구성의 Validation에서만 정했습니다. Logistic Regression·Random Forest는 0.44, XGBoost는 0.36, CatBoost는 0.38, 앙상블은 0.43이며, 운영 임계값이 아닙니다.
+
+로컬 결과 위치: `processed_kst/four_models_58_with_ensemble/`
+
+- `summary.csv`: 네 모델·앙상블의 Validation/Test 비교
+- `seed_metrics.csv`: 개별 Seed의 평가 결과
+- `manifest.json`: 데이터·코드 식별 정보, 피처·설정·분할·Seed 및 완료 상태
+
+결과 CSV·JSON은 기존 Git 제외 정책에 따라 로컬에 보존하고, 위 집계 성능표는 공유 가능한 README에 기록합니다.
+
 ## 코드와 로컬 결과
 
 ```text
 models/performance_experiment/
     features.py          # 58개 피처 구성
     run_experiment.py    # 고정 학습·검증·예측
+    compare_models.py    # 네 모델과 고정 80:20 앙상블 비교
     config.json          # 공유 가능한 실험 설정·버전·참고 지표
     requirements.txt     # 검증한 라이브러리 버전
     README.md            # 실험 설명
@@ -66,11 +99,13 @@ XGBoost는 트리 300개·깊이 4·학습률 0.05, CatBoost는 트리 400개·�
 
 ## Windows PowerShell 실행
 
-### 네 모델의 동일 피처 비교
+### 네 모델과 고정 앙상블의 동일 피처 비교
 
 `compare_models.py`는 Logistic Regression, Random Forest, XGBoost, CatBoost에 같은 58개 피처·분할·사용자 가중치를 적용합니다. Logistic Regression은 팀 기존 설정(C=1, 최대 반복 3000)과 Train 기준 표준화를, Random Forest는 팀 기존 설정(트리 200개, 최소 잎 50, sqrt 피처 샘플링, 행 샘플링 0.5)을 사용합니다. XGBoost·CatBoost 설정은 기존 `config.json`을 사용합니다. 따라서 동일 데이터에서 고정 설정을 비교하며, 모델마다 동등한 튜닝을 완료했다는 뜻은 아닙니다.
 
 Logistic Regression은 기존 방식대로 seed 0 한 번, 나머지는 기본 seed 0~4로 학습합니다. `summary.csv`의 AUC는 Seed별 확률을 평균한 뒤 계산한 값이며, `seed_auc_mean/std`는 개별 Seed 지표의 평균·표본 표준편차입니다. 단일 Seed의 표준편차는 비워둡니다. F1용 임계값은 Validation에서만 선택해 Test에 적용합니다. Test는 함께 보고하되 선택 기준으로 사용하지 않습니다.
+
+XGBoost와 CatBoost가 모두 선택되면 `summary.csv`에 `ensemble_xgb80_cat20`의 Validation·Test 행도 추가합니다. 각 알고리즘의 Seed 평균 확률을 기존 80:20 비율로 결합하며 혼합 비율을 다시 탐색하지 않습니다. 기본 seed 0~4 실행이 기존 0.81 구성에 대응합니다. 일부 Seed만 실행한 경우에는 해당 Seed로 만든 별도 비교이며, `manifest.json`의 `matches_reference_seeds`에 이를 기록합니다. 서로 다른 알고리즘의 지표를 섞어 계산하지 않도록 앙상블 행의 Seed AUC 평균·표준편차는 비워둡니다. `component_model_count`는 실제 결합한 모델 수입니다. 앙상블의 학습 시간은 이미 학습한 두 모델 종류의 시간 합이며 추가 학습이 아닙니다.
 
 ```powershell
 # 먼저 seed 0으로 네 모델 비교

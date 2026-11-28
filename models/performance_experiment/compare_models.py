@@ -1,4 +1,4 @@
-"""동일한 58개 피처로 네 모델을 비교합니다. 튜닝·앙상블 재선택은 하지 않습니다."""
+"""동일한 58개 피처로 네 모델과 고정 80:20 앙상블을 비교합니다."""
 
 import argparse
 import hashlib
@@ -97,7 +97,7 @@ def compare(destination, names, seeds):
     weights = user_weights(train)
     destination.mkdir(parents=True)
     manifest = {
-        "status": "running", "purpose": "four_model_comparison_58_features",
+        "status": "running", "purpose": "four_model_and_fixed_ensemble_comparison_58_features",
         "selection_metric": "Validation ROC-AUC", "feature_columns": list(full.columns),
         "splits": metadata["splits"], "input_sha256": hashes,
         "data_sha256": metadata["data_sha256"], "daily_sha256": metadata["daily_sha256"],
@@ -110,10 +110,17 @@ def compare(destination, names, seeds):
         "weighting": "Train user 1/sqrt(n), normalized mean 1; unweighted evaluation",
         "test_policy": "Report only; no Test-based model/threshold selection",
         "limitations": metadata["limitations"],
+        "ensemble": {
+            "included": {"xgboost", "catboost"}.issubset(names),
+            "weights": {name: metadata[f"{name}_weight"] for name in ("xgboost", "catboost")},
+            "matches_reference_seeds": set(seeds) == set(range(5)),
+            "policy": "Fixed configuration; no weight search or Test-based selection",
+        },
     }
     manifest_path = destination / "manifest.json"
     manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
     rows, summaries = [], []
+    ensemble_inputs, fit_times = {}, {}
     for name in names:
         probabilities = {key: [] for key in ("val", "test")}
         elapsed = 0.0
@@ -126,12 +133,15 @@ def compare(destination, names, seeds):
             predicted = {key: model.predict_proba(inputs[key])[:, 1] for key in probabilities}
             threshold = best_threshold(parts["val"][Y].to_numpy(), predicted["val"])
             for key, probability in predicted.items():
-                probabilities[key].append(probability.astype(np.float64))
+                probabilities[key].append(probability)
                 rows.append(metric_row(name, seed, key, parts[key][Y].to_numpy(), probability, threshold, seconds))
             # Seed마다 저장하여 중단하더라도 완료된 지표는 남깁니다.
             pd.DataFrame(rows).to_csv(destination / "seed_metrics.csv", index=False, encoding="utf-8-sig")
             print(f"완료: {name}, seed={seed} | Val AUC={rows[-2]['AUC']:.6f} | Test AUC={rows[-1]['AUC']:.6f}", flush=True)
-        means = {key: np.mean(values, axis=0) for key, values in probabilities.items()}
+        if name in ("xgboost", "catboost"):
+            ensemble_inputs[name] = probabilities
+            fit_times[name] = elapsed
+        means = {key: np.mean(values, axis=0, dtype=np.float64) for key, values in probabilities.items()}
         threshold = best_threshold(parts["val"][Y].to_numpy(), means["val"])
         for key, probability in means.items():
             row = metric_row(name, "mean_probability", key, parts[key][Y].to_numpy(), probability, threshold, elapsed)
@@ -140,6 +150,35 @@ def compare(destination, names, seeds):
                        seed_auc_std=float(np.std([r["AUC"] for r in subset], ddof=1)) if len(subset) > 1 else None)
             summaries.append(row)
         pd.DataFrame(summaries).to_csv(destination / "summary.csv", index=False, encoding="utf-8-sig")
+    if manifest["ensemble"]["included"]:
+        ensemble_name = "ensemble_xgb80_cat20"
+        means = {}
+        for key in ("val", "test"):
+            if key == "test" and manifest["ensemble"]["matches_reference_seeds"]:
+                # 기존 Test의 자료형·가중치·합산 순서를 유지합니다.
+                probability = np.zeros(len(parts[key]), dtype=float)
+                for component in metadata["components"]:
+                    position = seeds.index(component["seed"])
+                    probability += component["weight"] * ensemble_inputs[component["model"]][key][position]
+                means[key] = probability
+            else:
+                means[key] = sum(
+                    metadata[f"{name}_weight"] * np.mean(ensemble_inputs[name][key], axis=0, dtype=np.float64)
+                    for name in ("xgboost", "catboost")
+                )
+        threshold = best_threshold(parts["val"][Y].to_numpy(), means["val"])
+        for key in ("val", "test"):
+            row = metric_row(ensemble_name, "fixed_blend", key, parts[key][Y].to_numpy(),
+                             means[key], threshold, sum(fit_times.values()))
+            # 서로 다른 알고리즘의 Seed 지표를 섞어 표준편차를 만들지 않습니다.
+            row.update(seed_count=len(seeds), seed_auc_mean=None, seed_auc_std=None,
+                       component_model_count=2 * len(seeds))
+            summaries.append(row)
+        pd.DataFrame(summaries).to_csv(destination / "summary.csv", index=False, encoding="utf-8-sig")
+        label = "기존 5개 Seed 구성" if manifest["ensemble"]["matches_reference_seeds"] else "일부 Seed 구성: 기존 0.81 재현 평가와 구분"
+        print(f"고정 80:20 앙상블 완료 ({label})", flush=True)
+    else:
+        print("XGBoost·CatBoost가 모두 선택되지 않아 앙상블은 생략합니다.", flush=True)
     manifest["status"] = "complete"
     manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
     print(pd.DataFrame(summaries)[["model", "split", "AUC", "PR_AUC", "seed_count"]].to_string(index=False), flush=True)
