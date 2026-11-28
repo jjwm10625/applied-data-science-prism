@@ -2,6 +2,21 @@
 
 팀의 전처리·기본 모델 구조를 바탕으로 수행한 **개인 실험**입니다. 팀에서 채택하거나 운영 모델로 확정한 결과가 아닙니다.
 
+## 현재 정리한 단순화 제안: 54개 XGBoost
+
+56일·84일 관련 비율·관측 수 4개 피처를 제외한 **54개 XGBoost, seed 0~4 평균 확률**을 단순화 제안으로 정리했습니다. 기존 58개 피처·80:20 앙상블의 설정과 저장 결과는 보존합니다. 장기 이력 전체를 제거한 구성은 아니며, 전체 과거 이탈 비율 등 나머지 이력 정보는 유지합니다.
+
+| 구성 | 피처 수 | 학습 모델 수 | Validation ROC-AUC | Test ROC-AUC | Test AP |
+|---|---:|---:|---:|---:|---:|
+| 기존 XGBoost 평균 확률 | 58 | 5 | 0.810073 | 0.810575 | 0.932279 |
+| 기존 XGBoost·CatBoost 80:20 | 58 | 10 | 0.810119 | 0.810601 | 0.932425 |
+| 56일 피처만 제외한 XGBoost | 56 | 5 | **0.810497** | 0.810598 | 0.932354 |
+| 두 기간 피처를 제외한 XGBoost | **54** | 5 | 0.810316 | **0.811080** | **0.932591** |
+
+54개는 Validation 최고 점수 구성이 아닙니다. 제거 실험의 Validation 성능 차이가 작아 피처 수를 줄이는 후보로 사용자가 추가 평가를 요청했고, 해당 후보·설정을 고정한 후 Test를 평가했습니다. 요청 당시 56개 후보의 Test는 이미 확인한 상태였으며, 기존 Test를 여러 차례 확인했습니다. 따라서 새로운 독립 최종 평가나 통계적으로 유의한 개선으로 표현하지 않습니다. Test 결과를 이용한 추가 피처·기간·Seed 탐색은 수행하지 않았습니다. 팀 채택 및 운영 임계값은 미확정입니다.
+
+대표 실행 파일과 전체 재현 순서는 아래의 **56일·84일 피처 제거 검증 → 54개 후보 고정 평가**입니다. 필요한 입력은 기존 전처리 결과 두 파일뿐이며, 저장 모델이 없어도 재학습할 수 있습니다. 제거 실험 결과 폴더가 없는 새 환경에서는 먼저 Validation 제거 실험을 실행해야 합니다. 기존 `config.json`, `compare_models.py`, `run_experiment.py`는 58개 구성용으로 유지합니다.
+
 ## 실험 내용과 결과
 
 담당자 문서를 참고해 구현한 과거 이력·개인 기준선 피처에 연속 패턴과 장기 확정 이탈 이력을 추가했습니다. 담당자 원본 코드를 그대로 전달받은 것은 아닙니다.
@@ -59,6 +74,7 @@ models/performance_experiment/
     features.py          # 58개 피처 구성
     run_experiment.py    # 고정 학습·검증·예측
     compare_models.py    # 네 모델과 고정 80:20 앙상블 비교
+    ablate_history_windows.py  # 기간 피처 제거 검증·54개/56개 후보 고정 평가
     config.json          # 공유 가능한 실험 설정·버전·참고 지표
     requirements.txt     # 검증한 라이브러리 버전
     README.md            # 실험 설명
@@ -117,7 +133,55 @@ XGBoost와 CatBoost가 모두 선택되면 `summary.csv`에 `ensemble_xgb80_cat2
 
 새 출력 폴더에 `manifest.json`, `seed_metrics.csv`, `summary.csv` 세 파일만 생성합니다. 모델 바이너리·개인별 예측은 추가 저장하지 않습니다. 완료된 Seed의 지표는 중간 저장하지만 자동 재개는 지원하지 않습니다. 기존 결과 폴더는 덮어쓰지 않습니다. 기존 80:20 앙상블의 결과와 구성을 변경하지 않습니다.
 
-### 기존 제안 구성 재현
+### 56일·84일 피처 제거 검증
+
+`ablate_history_windows.py`는 XGBoost의 기존 설정과 seed 0~4를 유지하고, 전체 58개 / 56일 관련 2개 제거(56개) / 84일 관련 2개 제거(56개) / 두 기간 관련 4개 제거(54개)를 비교합니다. 모든 구성에서 같은 Train·Validation 관측 행, 결측값 처리, 사용자 가중치를 유지합니다. 전체 구성도 새로 학습하며 기존 0.81 모델·예측은 변경하지 않습니다. 입력 해시가 기존 실험과 같은지도 확인합니다.
+
+```powershell
+.\.venv\Scripts\python.exe -B -u -X utf8 .\models\performance_experiment\ablate_history_windows.py --out .\processed_kst\history_window_ablation_v1
+```
+
+Test는 평가하지 않으며 모델·임계값 튜닝도 하지 않습니다. 56일·84일은 실험 기간으로, 각각이 최적 기간이라고 검증한 결과는 아닙니다. 두 기간의 피처를 제거해도 전체 과거 이탈 비율 등 다른 장기 이력은 남습니다. 따라서 이 실험은 장기 이력 전체의 필요성이나 최적 기간을 검증하는 것이 아니라 해당 4개 피처의 추가 기여도를 확인합니다.
+
+결과는 새 폴더의 `seed_metrics.csv`, `summary.csv`, `manifest.json`에 저장합니다. 요약에는 개별 Seed 지표의 평균·표본 표준편차, 같은 Seed의 전체 구성 대비 AUC 차이, Seed 평균 확률의 성능을 구분해 기록합니다. Seed 간 변동은 사용자·시기 변화에 대한 통계적 불확실성을 나타내지 않습니다. 기존 결과 폴더는 덮어쓰지 않으며 중간 저장은 지원하지만 자동 재개는 지원하지 않습니다.
+
+실행 결과 (`processed_kst/history_window_ablation_v1/`):
+
+| 구성 | 피처 수 | Seed AUC 평균 ± 표본 표준편차 | 평균 확률의 Validation AUC | 전체 대비 차이 | 평균 확률의 Validation AP |
+|---|---:|---:|---:|---:|---:|
+| 전체 | 58 | 0.809859 ± 0.000068 | 0.810073 | 0 | 0.937447 |
+| 56일 관련 2개 제외 | 56 | 0.810346 ± 0.000253 | **0.810497** | +0.000423 | 0.937785 |
+| 84일 관련 2개 제외 | 56 | 0.809989 ± 0.000231 | 0.810153 | +0.000080 | 0.937541 |
+| 두 기간의 4개 제외 | 54 | 0.810148 ± 0.000355 | 0.810316 | +0.000243 | **0.937829** |
+
+56일 관련 두 피처를 제외한 구성은 같은 Seed 비교에서도 5개 모두 AUC가 증가했습니다. 고정 설정의 이번 Validation에서 해당 피처의 추가 이득은 확인되지 않았고, 기간별 정보 중복 또는 샘플링 변화 등이 원인일 수 있습니다. 다만 원인을 분리한 실험이나 통계적 유의성 검증은 수행하지 않았으며, 다른 기간·모델에서 불필요하다고 단정하지 않습니다. 56일 제외 구성을 후속 검토 후보로 기록하되 기존 58개 설정·저장 모델·0.81 결과는 유지합니다. 이번 실험의 Test 성능은 계산하지 않았습니다. 20회 학습을 완료했고, 전체 58개 기준의 평균 예측 Validation AUC·AP는 기존 네 모델 비교와 일치했습니다.
+
+### 54개·56개 XGBoost 후보 고정 평가
+
+Validation 제거 실험에서 평균 예측 AUC가 가장 높았던 `without_56d`를 별도 후보로 평가할 수 있습니다. 56일 관련 두 피처만 제외하고 84일 관련 피처는 유지합니다. 후보·피처·설정·Seed를 `selection.json`에 먼저 고정한 뒤, 같은 XGBoost 설정과 seed 0~4로 재학습합니다. 제거 실험의 Validation AUC·AP 재현을 확인한 후 Test 확률과 성능을 계산하며 Test로 구성을 다시 선택하지 않습니다.
+
+단순성을 고려한 54개 구성은 `--candidate without_56d_84d`로 명시합니다. 이 후보는 Validation 최고 점수 구성이 아니며, 56개 Test를 확인한 뒤 사용자가 요청한 추가 실험이라는 사실도 선택 기록에 남깁니다. 아래 명령은 앞 단계의 Validation 제거 실험 폴더가 필요합니다. 실행 예시의 출력 경로가 이미 있으면 새 경로를 사용해야 합니다.
+
+```powershell
+# 54개 단순화 후보: 56일·84일 피처 모두 제외
+.\.venv\Scripts\python.exe -B -u -X utf8 .\models\performance_experiment\ablate_history_windows.py --evaluate-candidate-from .\processed_kst\history_window_ablation_v1 --candidate without_56d_84d --out .\processed_kst\history_window_candidate_54_v1
+
+# 56개 비교 후보: 56일 피처만 제외, 84일 피처 유지
+.\.venv\Scripts\python.exe -B -u -X utf8 .\models\performance_experiment\ablate_history_windows.py --evaluate-candidate-from .\processed_kst\history_window_ablation_v1 --out .\processed_kst\history_window_candidate_56_v1
+```
+
+출력은 선택 기록 `selection.json`, 평가·모델 해시 `metrics.json`, XGBoost 모델 5개와 Validation·Test 예측 Parquet 두 파일입니다. 기존 58개 `config.json`과 모델·앙상블 결과는 변경하지 않습니다. 이 후보의 성능은 기존 58개 앙상블의 성능과 구분해야 하며, 운영 모델 채택·임계값은 미확정입니다.
+
+실행 결과 (`processed_kst/history_window_candidate_54_v1/`, `processed_kst/history_window_candidate_56_v1/`):
+
+| 구성 | Validation AUC | Test AUC | Validation AP | Test AP |
+|---|---:|---:|---:|---:|
+| 56개 XGBoost 평균 확률 | 0.810497 | 0.810598 | 0.937785 | 0.932354 |
+| 54개 XGBoost 평균 확률 | 0.810316 | 0.811080 | 0.937829 | 0.932591 |
+
+각 후보의 피처 제거 실험 Validation AUC·AP가 재현된 후 Test를 평가했습니다. 두 구성 모두 기존 팀 Test AUC 0.81을 넘었습니다. 54개는 입력 피처 수를 줄이는 제안이며, 56개는 Validation AUC가 가장 높은 비교 후보입니다. 과거부터 반복 확인한 동일 Test이므로 독립적인 새 검증으로 표현하지 않습니다. 구성 간 작은 성능 차이의 통계적 유의성은 검증하지 않았고, 어느 구성을 팀 모델로 사용할지는 미확정입니다.
+
+### 기존 58개 제안 구성 재현 명령
 
 프로젝트 루트에서 실행합니다. 아래는 재현 명령이며 이름 정리 과정에서 새 학습은 실행하지 않았습니다.
 
