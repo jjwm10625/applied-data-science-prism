@@ -18,6 +18,28 @@
 
 위 결과는 Seed별 지표의 평균이 아니라 Seed 5개의 예측 확률을 평균한 뒤 평가한 값입니다. Test AUC 0.81을 넘었지만, 같은 Test를 반복 확인했으므로 독립적인 새 최종 평가로 표현하지 않습니다. 운영 임계값은 미확정이며 Validation F1 최대 임계값 0.37은 비교용 후보입니다.
 
+## 54개 기준 네 모델 전체 비교 완료
+
+같은 54개 피처·관측 행·시간순 분할·사용자 가중치로 네 모델과 고정 80:20 혼합을 실제 학습·평가했습니다. Logistic Regression 1회, 트리 모델 각각 seed 0~4로 총 16회 학습했습니다. 혼합에는 추가 학습이 없으며 비율을 다시 탐색하지 않았습니다.
+
+| 구성 | 학습 모델 수 | Validation ROC-AUC | Test ROC-AUC | Validation AP | Test AP |
+|---|---:|---:|---:|---:|---:|
+| Logistic Regression | 1 | 0.804170 | 0.806492 | 0.934479 | 0.930896 |
+| Random Forest 평균 확률 | 5 | 0.807253 | 0.809608 | 0.935934 | 0.930857 |
+| XGBoost 평균 확률 | 5 | 0.810316 | 0.811080 | **0.937829** | 0.932591 |
+| CatBoost 평균 확률 | 5 | 0.809935 | 0.810757 | 0.937100 | **0.932838** |
+| XGBoost 80% + CatBoost 20% | 10 | **0.810359** | **0.811268** | 0.937768 | 0.932767 |
+
+XGBoost의 Validation·Test AUC와 AP는 기본 재현 구성과 일치했습니다. 혼합의 XGBoost 대비 AUC 차이는 Validation 약 +0.000042, Test 약 +0.000188이며 통계적 유의성은 검증하지 않았습니다. 기본 재현은 XGBoost 5개로 유지하고, 모델 10개를 사용하는 혼합은 비교 후보로 구분합니다. 운영 모델 채택은 팀 검토 사항입니다.
+
+로컬 결과: `processed_kst/four_models_54_comparison/`
+
+- `summary.csv`: 네 모델과 혼합의 Validation·Test 성능 10행
+- `seed_metrics.csv`: 모델·Seed·분할별 성능 32행
+- `manifest.json`: 완료 상태, 실제 54개 컬럼, 입력·코드 식별 정보, 설정·Seed
+
+`summary.csv`의 AUC는 각 Seed의 지표 평균이 아닌 평균 확률의 AUC입니다. `seed_auc_mean/std`는 별도 열에 기록하며, 단일 Seed 또는 서로 다른 모델을 혼합한 행의 표준편차는 비워둡니다. 모든 모델이 같은 데이터로 평가됐지만 동등한 튜닝 예산을 적용한 비교는 아닙니다.
+
 ## 코드 역할
 
 | 파일 | 역할 |
@@ -91,7 +113,7 @@
 
 네 모델 비교는 Logistic Regression을 Train에서 표준화해 1회 학습하고, Random Forest·XGBoost·CatBoost는 seed 0~4로 학습합니다. Logistic Regression과 Random Forest는 팀 기존 설정, 나머지는 `config.json`의 고정 설정을 사용합니다. 동일 데이터 비교이며 동등한 튜닝을 완료했다는 뜻은 아닙니다. 비교용 80:20 혼합은 기본 XGBoost 재현과 별개이고 비율을 재탐색하지 않습니다. F1 임계값은 Validation에서 선택해 Test에 적용합니다. 결과 세 파일은 `manifest.json`, `seed_metrics.csv`, `summary.csv`입니다.
 
-현재 확인된 54개 성능은 XGBoost 구성입니다. 54개로 변경한 네 모델 전체 비교 및 CatBoost 혼합 결과는 아직 평가하지 않았습니다. 과거 58개 비교표를 54개 결과로 사용하면 안 됩니다.
+현재 54개 기준 네 모델 전체 비교와 고정 혼합 평가를 완료했습니다. 위 54개 결과표와 아래 과거 58개 기록은 구분해 사용합니다.
 
 ## 변경 근거와 과거 결과
 
