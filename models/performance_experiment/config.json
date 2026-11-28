@@ -1,8 +1,8 @@
 {
   "prediction": "Probability of no activity on days t+1 through t+7",
-  "algorithm": "Weighted average of 5 XGBoost and 5 CatBoost models",
+  "algorithm": "Mean probability of 5 XGBoost models",
   "selection_metric": "Validation ROC-AUC",
-  "feature_count": 58,
+  "feature_count": 54,
   "feature_columns": [
     "active_days_7b",
     "learning_days_7b",
@@ -52,10 +52,6 @@
     "longest_inactive_run",
     "active_run_count",
     "observed_span_days",
-    "matured_rate_56d",
-    "matured_count_log_56d",
-    "matured_rate_84d",
-    "matured_count_log_84d",
     "matured_rate_all",
     "matured_count_log_all",
     "matured_recent_minus_all",
@@ -63,8 +59,8 @@
     "last_known_nonchurn_age_log",
     "has_known_nonchurn"
   ],
-  "xgboost_weight": 0.8,
-  "catboost_weight": 0.2,
+  "xgboost_weight": 1.0,
+  "catboost_weight": 0.0,
   "train_prior": 0.7858446452081537,
   "recency_fill": 11.638023032339099,
   "splits": {
@@ -83,8 +79,7 @@
   },
   "operating_threshold": null,
   "validation_threshold_candidates": {
-    "validation_f1_max": 0.42999999999999994,
-    "validation_precision_recall_gap_min": 0.72
+    "validation_f1_max": 0.37
   },
   "python": "3.11.1",
   "packages": {
@@ -117,8 +112,8 @@
     }
   },
   "expected_input_sha256": {
-    "train": "b6c4c9009f70929479a6284fc10d0ace299c2bd6bd03c73ed5fca2feb0cf6768",
-    "val": "461d445ff55032dbf52934f1c532c05c99477a502bad9b19657b8f90d340f290"
+    "train": "350a1c5a7b2bde54534030ffa98a6c703c575a2bcc902e9a3ce9b9e7335082eb",
+    "val": "13a77631ce2a2fa53da38c9654d70c6aaa4deddfe29ba65eb6fc9c8bfc52a0f8"
   },
   "limitations": [
     "Previously inspected Test, not a fresh independent final holdout",
@@ -126,19 +121,19 @@
     "First observed activity is not signup; new-user performance not separately established",
     "Probability calibration and operational notification threshold are not finalized"
   ],
-  "experiment_id": "long_history_ensemble_58_20261128",
+  "experiment_id": "history_xgboost_54_20261129",
   "status": "personal_experiment_pending_team_review",
-  "experiment_date": "2026-11-28",
+  "experiment_date": "2026-11-29",
   "common_sha256": "0a5def840a17da5684e5d176aa08f7db4166d568376ad98fc7e645a464c5b6f3",
   "reference_metrics": {
     "val": {
-      "AUC": 0.8101193872507818,
-      "AP": 0.9374329271160864,
+      "AUC": 0.810316155228489,
+      "AP": 0.9378290936330769,
       "rows": 49560
     },
     "test": {
-      "AUC": 0.8106012651798664,
-      "AP": 0.9324253864398727,
+      "AUC": 0.8110797246036505,
+      "AP": 0.932590966631328,
       "rows": 95150
     }
   },
@@ -146,69 +141,43 @@
     {
       "model": "xgboost",
       "seed": 0,
-      "weight": 0.16,
+      "weight": 0.2,
       "model_file": "models/xgboost_seed0.ubj"
     },
     {
       "model": "xgboost",
       "seed": 1,
-      "weight": 0.16,
+      "weight": 0.2,
       "model_file": "models/xgboost_seed1.ubj"
     },
     {
       "model": "xgboost",
       "seed": 2,
-      "weight": 0.16,
+      "weight": 0.2,
       "model_file": "models/xgboost_seed2.ubj"
     },
     {
       "model": "xgboost",
       "seed": 3,
-      "weight": 0.16,
+      "weight": 0.2,
       "model_file": "models/xgboost_seed3.ubj"
     },
     {
       "model": "xgboost",
       "seed": 4,
-      "weight": 0.16,
+      "weight": 0.2,
       "model_file": "models/xgboost_seed4.ubj"
-    },
-    {
-      "model": "catboost",
-      "seed": 0,
-      "weight": 0.039999999999999994,
-      "model_file": "models/catboost_seed0.cbm"
-    },
-    {
-      "model": "catboost",
-      "seed": 1,
-      "weight": 0.039999999999999994,
-      "model_file": "models/catboost_seed1.cbm"
-    },
-    {
-      "model": "catboost",
-      "seed": 2,
-      "weight": 0.039999999999999994,
-      "model_file": "models/catboost_seed2.cbm"
-    },
-    {
-      "model": "catboost",
-      "seed": 3,
-      "weight": 0.039999999999999994,
-      "model_file": "models/catboost_seed3.cbm"
-    },
-    {
-      "model": "catboost",
-      "seed": 4,
-      "weight": 0.039999999999999994,
-      "model_file": "models/catboost_seed4.cbm"
     }
   ],
   "selection_record": {
-    "criterion": "Validation ROC-AUC",
-    "xgboost_weight": 0.8,
-    "catboost_weight": 0.2,
-    "fixed_before_test": true,
-    "original_selection_sha256": "de116446be873364bd1b1a73ba13b56e83d1867488e99df72b729edabce5e5f1"
+    "criterion": "User-requested simpler 54-feature candidate based on Validation ablation; not the highest Validation AUC; prior 56-feature Test already inspected; fixed before this candidate Test evaluation",
+    "removed_columns": [
+      "matured_rate_56d",
+      "matured_count_log_56d",
+      "matured_rate_84d",
+      "matured_count_log_84d"
+    ],
+    "fixed_before_candidate_test": true,
+    "candidate_selection_sha256": "f94b5a59b66214e4762c4c653297cab448920fca3d3cb58c2cb358b903f41ebd"
   }
 }

@@ -1,4 +1,4 @@
-"""?? 58? ??: ? ?? ?? ??? ?? ?? ?? ??? ?????."""
+"""Generate the default 54 behavior and history features."""
 
 import numpy as np
 import pandas as pd
@@ -85,8 +85,6 @@ def build_history_features(data, window, train_prior, smoothing=5.0):
     return pd.DataFrame(output, index=data.index, columns=HISTORY_COLUMNS)
 
 LONG_COLUMNS = [
-    "matured_rate_56d", "matured_count_log_56d",
-    "matured_rate_84d", "matured_count_log_84d",
     "matured_rate_all", "matured_count_log_all",
     "matured_recent_minus_all", "known_churn_run_log",
     "last_known_nonchurn_age_log", "has_known_nonchurn",
@@ -113,11 +111,6 @@ def build_long_history(data, train_prior, smoothing=5.0):
         prefix = np.r_[0., np.cumsum(labels)]
         right = np.searchsorted(day, day - 8, side="right")
         values = []
-        for lookback in [56, 84]:
-            left = np.searchsorted(day, day - lookback, side="left")
-            count = right - left
-            values.extend([(prefix[right] - prefix[left] + smoothing * train_prior) / (count + smoothing),
-                           np.log1p(count)])
         all_rate = (prefix[right] + smoothing * train_prior) / (right + smoothing)
         left_28 = np.searchsorted(day, day - 28, side="left")
         recent_rate = (prefix[right] - prefix[left_28] + smoothing * train_prior) / (right - left_28 + smoothing)
@@ -182,7 +175,7 @@ def build_continuity(reference, daily):
 
 
 def build_experiment_features(source, reference, daily, train_prior, recency_fill):
-    """전처리 결과에서 실험 입력 34+10+4+10개를 같은 순서로 만듭니다."""
+    """전처리 결과에서 기본 입력 34+10+4+6=54개를 같은 순서로 만듭니다."""
     history = build_history_features(source, 28, train_prior)
     long_history = build_long_history(source, train_prior)
     continuity, counts = build_continuity(reference, daily)
@@ -190,7 +183,7 @@ def build_experiment_features(source, reference, daily, train_prior, recency_fil
         raise ValueError("원본 28일 활동일 수와 계산 결과가 다릅니다.")
     features = pd.concat([build_features(reference, 28, recency_fill), history.loc[reference.index],
                           continuity, long_history.loc[reference.index]], axis=1)
-    if (features.shape[1] != 58 or len(set(features.columns)) != 58
+    if (features.shape[1] != 54 or len(set(features.columns)) != 54
             or not features.index.equals(reference.index) or not np.isfinite(features.to_numpy()).all()):
         raise ValueError("실험 피처 수·순서·유한값 오류")
     return features

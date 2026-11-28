@@ -1,4 +1,4 @@
-"""전처리 결과에서 실험 58개 모델을 재현·검증·예측하는 실행 코드입니다."""
+"""전처리 결과에서 기본 54개 XGBoost 모델을 재현·검증·예측합니다."""
 
 import argparse
 import hashlib
@@ -18,7 +18,7 @@ sys.path.insert(0, str(ROOT / "models"))
 from common import Y, user_weights
 from features import build_experiment_features
 
-DEFAULT_RESULTS = ROOT / "processed_kst/performance_experiment"
+DEFAULT_RESULTS = ROOT / "processed_kst/performance_experiment_54"
 CONFIG_PATH = Path(__file__).with_name("config.json")
 
 
@@ -33,6 +33,8 @@ def file_hash(path):
 def read_model(directory):
     directory = Path(directory).resolve()
     metadata = json.loads((directory / "experiment.json").read_text(encoding="utf-8"))
+    if metadata["feature_count"] != 54:
+        raise ValueError("현재 코드는 54개 구성용입니다. 과거 58개 결과는 이전 커밋으로 재현하세요.")
     for component in metadata["components"]:
         path = directory / component["model_file"]
         if file_hash(path) != component["model_sha256"]:
@@ -63,7 +65,7 @@ def load_data(metadata, end_date, check_hashes=True):
     csv = ROOT / "processed_kst/churn_features.csv"
     daily_path = ROOT / "processed_kst/daily_activity.parquet"
     if check_hashes and (file_hash(csv) != metadata["data_sha256"] or file_hash(daily_path) != metadata["daily_sha256"]):
-        raise ValueError("실험 실험에 사용한 전처리 데이터와 다릅니다.")
+        raise ValueError("기준 실험에 사용한 전처리 데이터와 다릅니다.")
     source = pd.read_csv(csv, parse_dates=["reference_date"])
     source = source[source.reference_date <= pd.Timestamp(end_date)].copy()
     daily = pd.read_parquet(daily_path, columns=["user_id", "date", "event_count"])
@@ -71,25 +73,20 @@ def load_data(metadata, end_date, check_hashes=True):
     return source, daily
 
 
-def predict_features(features, directory, metadata, validation_order=False):
+def predict_features(features, directory, metadata):
     if list(features.columns) != metadata["feature_columns"]:
         raise ValueError("실험 피처 목록·순서가 다릅니다.")
-    result = np.zeros(len(features), dtype=float)
-    grouped = {"xgboost": [], "catboost": []}
+    probabilities = []
     for component in metadata["components"]:
+        if component["model"] != "xgboost" or not np.isclose(component["weight"], 0.2):
+            raise ValueError("기본 구성은 XGBoost seed 0~4의 동일 비중 평균입니다.")
         model = make_model(component["model"], component["seed"], metadata)
         model.load_model(str(directory / component["model_file"]))
         probability = model.predict_proba(features)[:, 1]
-        if validation_order:
-            grouped[component["model"]].append(probability)
-        else:
-            # 원래 Test 평가의 자료형과 합산 순서까지 유지합니다.
-            result += component["weight"] * probability
-    if validation_order:
-        for name, values in grouped.items():
-            if values:
-                result += metadata[f"{name}_weight"] * np.mean(np.asarray(values, dtype=np.float64), axis=0)
-    return result
+        probabilities.append(probability.astype(np.float64))
+    if [component["seed"] for component in metadata["components"]] != list(range(5)):
+        raise ValueError("기본 Seed 목록은 0~4입니다.")
+    return np.mean(probabilities, axis=0)
 
 
 def verify(directory):
@@ -105,7 +102,7 @@ def evaluate_results(directory, metadata, compare_predictions):
     parts = {key: source[source.reference_date.between(*dates)].copy()
              for key, dates in metadata["splits"].items()}
     reference = pd.concat(parts.values())
-    print("전처리 결과에서 실험 58개 피처를 재구성합니다.", flush=True)
+    print("전처리 결과에서 기본 54개 피처를 재구성합니다.", flush=True)
     full = build_experiment_features(source, reference, daily, metadata["train_prior"], metadata["recency_fill"])
     for key in ["train", "val"]:
         values = pd.util.hash_pandas_object(full.loc[parts[key].index], index=True).to_numpy()
@@ -113,22 +110,15 @@ def evaluate_results(directory, metadata, compare_predictions):
             raise ValueError(f"기존 실험 입력 값과 다릅니다: {key}")
     outputs = {}
     for key in ["val", "test"]:
-        probability = predict_features(full.loc[parts[key].index], directory, metadata, validation_order=key == "val")
+        probability = predict_features(full.loc[parts[key].index], directory, metadata)
         expected = None
-        if compare_predictions and key == "val":
-            with np.load(directory / "predictions/validation.npz", allow_pickle=False) as archive:
-                expected = archive["val_probability"]
-                if not np.array_equal(archive["val_y"], parts[key][Y]):
-                    raise ValueError("Validation 라벨 정렬 오류")
-                if not np.array_equal(archive["val_user"], parts[key].user_id.astype(str).to_numpy(dtype=str)):
-                    raise ValueError("Validation 사용자 정렬 오류")
-        elif compare_predictions:
-            expected_frame = pd.read_parquet(directory / "predictions/test.parquet")
+        if compare_predictions:
+            expected_frame = pd.read_parquet(directory / "predictions" / f"{key}.parquet")
             if not expected_frame.index.equals(parts[key].index):
-                raise ValueError("Test 인덱스 정렬 오류")
+                raise ValueError(f"관측 인덱스 정렬 오류: {key}")
             for column in ["user_id", "reference_date", Y]:
                 if not np.array_equal(expected_frame[column], parts[key][column]):
-                    raise ValueError(f"Test 관측 정렬 오류: {column}")
+                    raise ValueError(f"관측 정렬 오류: {key}, {column}")
             expected = expected_frame.churn_probability.to_numpy()
         if expected is not None and not np.allclose(probability, expected, rtol=0, atol=1e-12):
             raise ValueError(f"실험 예측이 달라졌습니다: {key}")
@@ -141,15 +131,9 @@ def evaluate_results(directory, metadata, compare_predictions):
         if not compare_predictions:
             prediction_directory = directory / "predictions"
             prediction_directory.mkdir(exist_ok=True)
-            if key == "val":
-                with (prediction_directory / "validation.npz").open("wb") as stream:
-                    np.savez_compressed(stream, val_user=parts[key].user_id.astype(str).to_numpy(dtype=str),
-                        val_date=parts[key].reference_date.astype(str).to_numpy(dtype=str),
-                        val_y=parts[key][Y].to_numpy(), val_probability=probability)
-            else:
-                prediction = parts[key][["user_id", "reference_date", Y]].copy()
-                prediction["churn_probability"] = probability
-                prediction.to_parquet(prediction_directory / "test.parquet")
+            prediction = parts[key][["user_id", "reference_date", Y]].copy()
+            prediction["churn_probability"] = probability
+            prediction.to_parquet(prediction_directory / f"{key}.parquet")
         outputs[key] = {"rows": len(parts[key]), "AUC": auc, "AP": ap,
                         "max_probability_difference": float(np.max(np.abs(probability - expected))) if expected is not None else None}
         print(f"{key}: AUC={auc:.12f}, AP={ap:.12f}, 예측 일치 PASS", flush=True)
@@ -160,7 +144,7 @@ def evaluate_results(directory, metadata, compare_predictions):
     previous = metadata.get("metrics", {})
     metadata["metrics"] = {key: {**previous.get(key, {}), **value} for key, value in outputs.items()}
     (directory / "experiment.json").write_text(json.dumps(metadata, ensure_ascii=False, indent=2), encoding="utf-8")
-    print("독립 실험 파이프라인 검증 완료", flush=True)
+    print("54개 기본 구성 검증 완료", flush=True)
 
 
 def train(destination):

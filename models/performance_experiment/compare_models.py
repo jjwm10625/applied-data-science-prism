@@ -1,4 +1,4 @@
-"""동일한 58개 피처로 네 모델과 고정 80:20 앙상블을 비교합니다."""
+"""동일한 54개 피처로 네 모델과 고정 80:20 앙상블을 비교합니다."""
 
 import argparse
 import hashlib
@@ -21,6 +21,7 @@ from run_experiment import (
 from common import best_threshold, evaluate
 
 MODEL_NAMES = ("logistic", "random_forest", "xgboost", "catboost")
+COMPARISON_BLEND = {"xgboost": 0.8, "catboost": 0.2}
 ADDITIONAL_PARAMETERS = {
     "logistic": {"C": 1.0, "max_iter": 3000},
     "random_forest": {
@@ -55,7 +56,7 @@ def fit_model(model, name, features, labels, weights):
 def metric_row(name, seed, split, labels, probability, threshold, seconds):
     return {
         "model": name, "seed": seed, "split": split,
-        "features": 58, "rows": len(labels),
+        "features": 54, "rows": len(labels),
         "validation_f1_threshold": float(threshold),
         "fit_seconds": seconds, **evaluate(labels, probability, threshold),
     }
@@ -71,7 +72,7 @@ def compare(destination, names, seeds):
     ).hexdigest()
     if common_hash != metadata["common_sha256"]:
         raise ValueError("팀 공통 코드가 기존 실험 이후 변경되었습니다.")
-    print("전처리 데이터를 확인하고 동일한 58개 피처를 생성합니다.", flush=True)
+    print("전처리 데이터를 확인하고 동일한 54개 피처를 생성합니다.", flush=True)
     source, daily = load_data(metadata, metadata["splits"]["test"][1])
     parts = {
         key: source[source.reference_date.between(*dates)].copy()
@@ -97,7 +98,7 @@ def compare(destination, names, seeds):
     weights = user_weights(train)
     destination.mkdir(parents=True)
     manifest = {
-        "status": "running", "purpose": "four_model_and_fixed_ensemble_comparison_58_features",
+        "status": "running", "purpose": "four_model_and_fixed_ensemble_comparison_54_features",
         "selection_metric": "Validation ROC-AUC", "feature_columns": list(full.columns),
         "splits": metadata["splits"], "input_sha256": hashes,
         "data_sha256": metadata["data_sha256"], "daily_sha256": metadata["daily_sha256"],
@@ -112,8 +113,8 @@ def compare(destination, names, seeds):
         "limitations": metadata["limitations"],
         "ensemble": {
             "included": {"xgboost", "catboost"}.issubset(names),
-            "weights": {name: metadata[f"{name}_weight"] for name in ("xgboost", "catboost")},
-            "matches_reference_seeds": set(seeds) == set(range(5)),
+            "weights": COMPARISON_BLEND,
+            "full_seed_set": set(seeds) == set(range(5)),
             "policy": "Fixed configuration; no weight search or Test-based selection",
         },
     }
@@ -154,18 +155,11 @@ def compare(destination, names, seeds):
         ensemble_name = "ensemble_xgb80_cat20"
         means = {}
         for key in ("val", "test"):
-            if key == "test" and manifest["ensemble"]["matches_reference_seeds"]:
-                # 기존 Test의 자료형·가중치·합산 순서를 유지합니다.
-                probability = np.zeros(len(parts[key]), dtype=float)
-                for component in metadata["components"]:
-                    position = seeds.index(component["seed"])
-                    probability += component["weight"] * ensemble_inputs[component["model"]][key][position]
-                means[key] = probability
-            else:
-                means[key] = sum(
-                    metadata[f"{name}_weight"] * np.mean(ensemble_inputs[name][key], axis=0, dtype=np.float64)
-                    for name in ("xgboost", "catboost")
-                )
+            # 비교용 혼합 비율은 기본 XGBoost 재현 구성과 분리합니다.
+            means[key] = sum(
+                COMPARISON_BLEND[name] * np.mean(ensemble_inputs[name][key], axis=0, dtype=np.float64)
+                for name in ("xgboost", "catboost")
+            )
         threshold = best_threshold(parts["val"][Y].to_numpy(), means["val"])
         for key in ("val", "test"):
             row = metric_row(ensemble_name, "fixed_blend", key, parts[key][Y].to_numpy(),
@@ -175,7 +169,7 @@ def compare(destination, names, seeds):
                        component_model_count=2 * len(seeds))
             summaries.append(row)
         pd.DataFrame(summaries).to_csv(destination / "summary.csv", index=False, encoding="utf-8-sig")
-        label = "기존 5개 Seed 구성" if manifest["ensemble"]["matches_reference_seeds"] else "일부 Seed 구성: 기존 0.81 재현 평가와 구분"
+        label = "전체 Seed 0~4" if manifest["ensemble"]["full_seed_set"] else "일부 Seed 구성"
         print(f"고정 80:20 앙상블 완료 ({label})", flush=True)
     else:
         print("XGBoost·CatBoost가 모두 선택되지 않아 앙상블은 생략합니다.", flush=True)

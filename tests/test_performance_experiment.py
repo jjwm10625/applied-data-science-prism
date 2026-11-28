@@ -11,6 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "models"))
 sys.path.insert(0, str(ROOT / "models/performance_experiment"))
 from features import build_history_features, build_long_history, build_continuity
+from features import build_experiment_features
 
 
 class ContinuityTests(unittest.TestCase):
@@ -152,3 +153,39 @@ class LongHistoryTests(unittest.TestCase):
         self.assertTrue(result.index.equals(both.index))
         expected = build_long_history(data, 0.8)
         np.testing.assert_array_equal(result.loc[data.index], expected)
+
+
+class DefaultConfigurationTests(unittest.TestCase):
+    def test_default_features_match_54_column_configuration(self):
+        import json
+        from common import DAYS, COUNTS
+        row = {"user_id": "a", "reference_date": pd.Timestamp("2026-04-10"),
+               "churn_label": 0, "recency_days": 1}
+        for window in (7, 14, 21, 28):
+            for name in DAYS + COUNTS:
+                row[f"{name}_{window}d"] = 0
+        source = pd.DataFrame([row])
+        daily = pd.DataFrame(columns=["user_id", "date", "event_count"])
+        result = build_experiment_features(source, source, daily, 0.5, 2.0)
+        config = json.loads((ROOT / "models/performance_experiment/config.json").read_text(encoding="utf-8"))
+        self.assertEqual(result.shape, (1, 54))
+        self.assertEqual(list(result.columns), config["feature_columns"])
+        self.assertFalse(any("56d" in name or "84d" in name for name in result.columns))
+        self.assertEqual(len(build_long_history(source, 0.5).columns), 6)
+
+    def test_default_prediction_is_mean_of_five_xgboost_probabilities(self):
+        import json
+        from unittest.mock import patch, Mock
+        import run_experiment
+        config = json.loads((ROOT / "models/performance_experiment/config.json").read_text(encoding="utf-8"))
+        features = pd.DataFrame(np.zeros((2, 54)), columns=config["feature_columns"])
+        values = [np.array([0.1 + seed * 0.1, 0.8 - seed * 0.1], dtype=np.float32)
+                  for seed in range(5)]
+        def factory(name, seed, metadata):
+            self.assertEqual(name, "xgboost")
+            model = Mock()
+            model.predict_proba.return_value = np.column_stack([1-values[seed], values[seed]])
+            return model
+        with patch.object(run_experiment, "make_model", side_effect=factory):
+            result = run_experiment.predict_features(features, Path("unused"), config)
+        np.testing.assert_array_equal(result, np.mean(np.asarray(values, dtype=np.float64), axis=0))
