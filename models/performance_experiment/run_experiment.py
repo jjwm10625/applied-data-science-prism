@@ -1,6 +1,7 @@
-"""전처리 결과에서 기본 54개 XGBoost 모델을 재현·검증·예측합니다."""
+"""Train, verify and predict with strictly N-day bounded inference features."""
 
 import argparse
+import copy
 import hashlib
 import importlib.metadata
 import json
@@ -16,9 +17,9 @@ from sklearn.metrics import average_precision_score, roc_auc_score
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "models"))
 from common import Y, user_weights
-from features import build_experiment_features
+from features import build_experiment_features, feature_columns
 
-DEFAULT_RESULTS = ROOT / "processed_kst/performance_experiment_54"
+DEFAULT_RESULTS = ROOT / "processed_kst/strict_window_comparison_v2"
 CONFIG_PATH = Path(__file__).with_name("config.json")
 
 
@@ -33,8 +34,8 @@ def file_hash(path):
 def read_model(directory):
     directory = Path(directory).resolve()
     metadata = json.loads((directory / "experiment.json").read_text(encoding="utf-8"))
-    if metadata["feature_count"] != 54:
-        raise ValueError("현재 코드는 54개 구성용입니다. 과거 58개 결과는 이전 커밋으로 재현하세요.")
+    if metadata.get("feature_policy") != "strict_n_day_v1":
+        raise ValueError("현재 코드는 N일 범위 검증 구성용입니다. 과거 결과는 이전 커밋으로 재현하세요.")
     for component in metadata["components"]:
         path = directory / component["model_file"]
         if file_hash(path) != component["model_sha256"]:
@@ -54,6 +55,19 @@ def read_configuration():
     return metadata
 
 
+def for_window(metadata, window, train):
+    result = copy.deepcopy(metadata)
+    result["window"] = window
+    result["feature_columns"] = feature_columns(window)
+    result["feature_count"] = len(result["feature_columns"])
+    result["train_prior"] = float(train[Y].mean())
+    result["recency_fill"] = float(train.loc[train.recency_days <= window, "recency_days"].mean())
+    if metadata.get("window") != window:
+        result["reference_metrics"] = {}
+        result["expected_input_sha256"] = {}
+    return result
+
+
 def make_model(name, seed, metadata):
     parameters = dict(metadata["fixed_parameters"][name])
     if name == "xgboost":
@@ -68,7 +82,7 @@ def load_data(metadata, end_date, check_hashes=True):
         raise ValueError("기준 실험에 사용한 전처리 데이터와 다릅니다.")
     source = pd.read_csv(csv, parse_dates=["reference_date"])
     source = source[source.reference_date <= pd.Timestamp(end_date)].copy()
-    daily = pd.read_parquet(daily_path, columns=["user_id", "date", "event_count"])
+    daily = pd.read_parquet(daily_path, columns=["user_id", "date", "event_count", "session_count"])
     daily = daily[pd.to_datetime(daily.date) < pd.Timestamp(end_date)].copy()
     return source, daily
 
@@ -102,11 +116,12 @@ def evaluate_results(directory, metadata, compare_predictions):
     parts = {key: source[source.reference_date.between(*dates)].copy()
              for key, dates in metadata["splits"].items()}
     reference = pd.concat(parts.values())
-    print("전처리 결과에서 기본 54개 피처를 재구성합니다.", flush=True)
-    full = build_experiment_features(source, reference, daily, metadata["train_prior"], metadata["recency_fill"])
+    window = metadata["window"]
+    print(f"이전 {window}일의 입력 피처를 재구성합니다.", flush=True)
+    full = build_experiment_features(source, reference, daily, metadata["train_prior"], metadata["recency_fill"], window)
     for key in ["train", "val"]:
         values = pd.util.hash_pandas_object(full.loc[parts[key].index], index=True).to_numpy()
-        if hashlib.sha256(values.tobytes()).hexdigest() != metadata["expected_input_sha256"][key]:
+        if metadata.get("expected_input_sha256") and hashlib.sha256(values.tobytes()).hexdigest() != metadata["expected_input_sha256"][key]:
             raise ValueError(f"기존 실험 입력 값과 다릅니다: {key}")
     outputs = {}
     for key in ["val", "test"]:
@@ -124,9 +139,10 @@ def evaluate_results(directory, metadata, compare_predictions):
             raise ValueError(f"실험 예측이 달라졌습니다: {key}")
         auc = float(roc_auc_score(parts[key][Y], probability))
         ap = float(average_precision_score(parts[key][Y], probability))
-        if not np.isclose(auc, metadata["reference_metrics"][key]["AUC"], rtol=0, atol=1e-12):
+        reference_metric = metadata.get("reference_metrics", {}).get(key)
+        if reference_metric and not np.isclose(auc, reference_metric["AUC"], rtol=0, atol=1e-12):
             raise ValueError(f"실험 AUC 불일치: {key}")
-        if not np.isclose(ap, metadata["reference_metrics"][key]["AP"], rtol=0, atol=1e-12):
+        if reference_metric and not np.isclose(ap, reference_metric["AP"], rtol=0, atol=1e-12):
             raise ValueError(f"실험 AP 불일치: {key}")
         if not compare_predictions:
             prediction_directory = directory / "predictions"
@@ -138,27 +154,24 @@ def evaluate_results(directory, metadata, compare_predictions):
                         "max_probability_difference": float(np.max(np.abs(probability - expected))) if expected is not None else None}
         print(f"{key}: AUC={auc:.12f}, AP={ap:.12f}, 예측 일치 PASS", flush=True)
     report = {"status": "PASS", "predictions_unchanged": True if compare_predictions else None,
-              "reference_metrics_match": True, "metrics": outputs,
+              "reference_metrics_match": bool(metadata.get("reference_metrics")), "metrics": outputs,
               "code_sha256": {p.name: file_hash(p) for p in Path(__file__).parent.glob("*.py")}}
     metadata["verification"] = report
     previous = metadata.get("metrics", {})
     metadata["metrics"] = {key: {**previous.get(key, {}), **value} for key, value in outputs.items()}
     (directory / "experiment.json").write_text(json.dumps(metadata, ensure_ascii=False, indent=2), encoding="utf-8")
-    print("54개 기본 구성 검증 완료", flush=True)
+    print(f"{window}일 범위 구성 검증 완료", flush=True)
 
 
-def train(destination):
+def train(destination, window=28):
     metadata = read_configuration()
     destination = Path(destination).resolve()
     if destination.exists():
         raise FileExistsError("기존 모델을 덮어쓰지 않습니다. 새 출력 경로를 지정하세요.")
     source, daily = load_data(metadata, metadata["splits"]["train"][1])
     train_rows = source[source.reference_date.between(*metadata["splits"]["train"])].copy()
-    prior = float(train_rows[Y].mean())
-    fill = float(train_rows.loc[train_rows.recency_days <= 28, "recency_days"].mean())
-    if prior != metadata["train_prior"] or fill != metadata["recency_fill"]:
-        raise ValueError("원래 Train 통계와 다릅니다.")
-    features = build_experiment_features(source, train_rows, daily, prior, fill)
+    metadata = for_window(metadata, window, train_rows)
+    features = build_experiment_features(source, train_rows, daily, metadata["train_prior"], metadata["recency_fill"], window)
     if list(features.columns) != metadata["feature_columns"]:
         raise ValueError("학습 피처 순서 오류")
     weights = user_weights(train_rows)
@@ -185,7 +198,7 @@ def predict_date(directory, date, output):
     reference = source[source.reference_date.eq(pd.Timestamp(date))].copy()
     if reference.empty:
         raise ValueError("전처리 데이터에 해당 기준일이 없습니다.")
-    features = build_experiment_features(source, reference, daily, metadata["train_prior"], metadata["recency_fill"])
+    features = build_experiment_features(source, reference, daily, metadata["train_prior"], metadata["recency_fill"], metadata["window"])
     result = reference[["user_id", "reference_date"]].copy()
     result["churn_probability"] = predict_features(features, directory, metadata)
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -204,13 +217,14 @@ def main():
     parser.add_argument("--model-dir", type=Path, default=DEFAULT_RESULTS)
     parser.add_argument("--out", type=Path)
     parser.add_argument("--date")
+    parser.add_argument("--window", type=int, choices=[7, 14, 21, 28], default=28)
     args = parser.parse_args()
     if args.command == "verify":
         verify(args.model_dir)
     elif args.command == "train":
         if args.out is None:
             parser.error("train에는 --out 새 폴더가 필요합니다.")
-        train(args.out)
+        train(args.out, args.window)
     else:
         if args.date is None or args.out is None:
             parser.error("predict에는 --date와 --out이 필요합니다.")

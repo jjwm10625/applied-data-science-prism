@@ -2,7 +2,7 @@
   "prediction": "Probability of no activity on days t+1 through t+7",
   "algorithm": "Mean probability of 5 XGBoost models",
   "selection_metric": "Validation ROC-AUC",
-  "feature_count": 54,
+  "feature_count": 45,
   "feature_columns": [
     "active_days_7b",
     "learning_days_7b",
@@ -39,10 +39,8 @@
     "recency_윈도우밖",
     "recency_log",
     "hist_churn",
-    "hist_label_mean",
     "last_label",
     "hist_n",
-    "has_hist",
     "hist_act",
     "hist_ses",
     "dev_act",
@@ -50,14 +48,7 @@
     "has_base",
     "longest_active_run",
     "longest_inactive_run",
-    "active_run_count",
-    "observed_span_days",
-    "matured_rate_all",
-    "matured_count_log_all",
-    "matured_recent_minus_all",
-    "known_churn_run_log",
-    "last_known_nonchurn_age_log",
-    "has_known_nonchurn"
+    "active_run_count"
   ],
   "xgboost_weight": 1.0,
   "catboost_weight": 0.0,
@@ -79,7 +70,7 @@
   },
   "operating_threshold": null,
   "validation_threshold_candidates": {
-    "validation_f1_max": 0.37
+    "validation_f1_max": 0.42
   },
   "python": "3.11.1",
   "packages": {
@@ -112,29 +103,33 @@
     }
   },
   "expected_input_sha256": {
-    "train": "350a1c5a7b2bde54534030ffa98a6c703c575a2bcc902e9a3ce9b9e7335082eb",
-    "val": "13a77631ce2a2fa53da38c9654d70c6aaa4deddfe29ba65eb6fc9c8bfc52a0f8"
+    "train": "f0b88200590b244034b5813919692f97ddf6488e2ae744ed57302406beb03d3b",
+    "val": "21a86a36a2cd9d81c024cbcfb942c493833def90e8c953961d44403741cce41f"
   },
   "limitations": [
-    "Previously inspected Test, not a fresh independent final holdout",
-    "Requires sequential availability of matured user labels; never use current/future labels",
-    "First observed activity is not signup; new-user performance not separately established",
-    "Probability calibration and operational notification threshold are not finalized"
+    "Previously inspected Test; not a fresh independent holdout",
+    "Same team-provided observation cohort across N; eligibility is not redefined",
+    "Individual inputs use N-day raw logs only; prior and fill are fitted on Train",
+    "Historical outcome summaries are rebuilt within N after a prior activity in that same N-day grid",
+    "Overlapping outcome windows and repeated users are not independent samples",
+    "Signup dates and event-ingestion delays were not established",
+    "Some baseline/deviation representations are intentionally redundant",
+    "Operational threshold and team model adoption are not finalized"
   ],
-  "experiment_id": "history_xgboost_54_20261129",
-  "status": "personal_experiment_pending_team_review",
-  "experiment_date": "2026-11-29",
+  "experiment_id": "strict_n_day_20261130",
+  "status": "rule_compliant_evaluation_complete_pending_team_review",
+  "experiment_date": "2026-11-30",
   "common_sha256": "0a5def840a17da5684e5d176aa08f7db4166d568376ad98fc7e645a464c5b6f3",
   "reference_metrics": {
     "val": {
-      "AUC": 0.810316155228489,
-      "AP": 0.9378290936330769,
-      "rows": 49560
+      "rows": 49560,
+      "AUC": 0.7942434931406936,
+      "AP": 0.9303046230051667
     },
     "test": {
-      "AUC": 0.8110797246036505,
-      "AP": 0.932590966631328,
-      "rows": 95150
+      "rows": 95150,
+      "AUC": 0.7979242736829131,
+      "AP": 0.9255616258361529
     }
   },
   "components": [
@@ -170,14 +165,25 @@
     }
   ],
   "selection_record": {
-    "criterion": "User-requested simpler 54-feature candidate based on Validation ablation; not the highest Validation AUC; prior 56-feature Test already inspected; fixed before this candidate Test evaluation",
-    "removed_columns": [
-      "matured_rate_56d",
-      "matured_count_log_56d",
-      "matured_rate_84d",
-      "matured_count_log_84d"
-    ],
-    "fixed_before_candidate_test": true,
-    "candidate_selection_sha256": "f94b5a59b66214e4762c4c653297cab448920fca3d3cb58c2cb358b903f41ebd"
+    "criterion": "Validation ROC-AUC across fixed 7/14/21/28-day configurations; no target-score-driven search",
+    "invalidated_previous_results": "Lifetime-history 54-feature results do not satisfy the strict N-day rule",
+    "stored_baseline": "28-day XGBoost 5-seed mean for reproducibility; team adoption not finalized",
+    "history_source": "N-day raw activity and sessions only; historical CSV labels and row eligibility unused",
+    "test_used_for_selection": false,
+    "best_validation_comparison": {
+      "model": "ensemble_xgb80_cat20",
+      "window": 28,
+      "features": 45,
+      "AUC": 0.7942636602174945,
+      "PR_AUC": 0.9303075361801367
+    }
+  },
+  "feature_policy": "strict_n_day_v1",
+  "window": 28,
+  "window_feature_counts": {
+    "7": 13,
+    "14": 29,
+    "21": 37,
+    "28": 45
   }
 }

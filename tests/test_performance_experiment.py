@@ -1,8 +1,10 @@
-"""?? ?? ??? ?? ??? ????? ??? ?????."""
+"""Boundary and invariant checks for strict N-day inference inputs."""
 
+import json
 import sys
 import unittest
 from pathlib import Path
+from unittest.mock import Mock, patch
 
 import numpy as np
 import pandas as pd
@@ -10,182 +12,189 @@ import pandas as pd
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "models"))
 sys.path.insert(0, str(ROOT / "models/performance_experiment"))
-from features import build_history_features, build_long_history, build_continuity
-from features import build_experiment_features
+from common import DAYS, COUNTS
+from features import build_experiment_features, build_bounded_history, build_continuity, feature_columns
+
+
+class StrictWindowTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        dates = pd.date_range("2026-01-01", "2026-06-10")
+        active = dates[np.arange(len(dates)) % 17 < 5]
+        cls.daily = pd.DataFrame({"user_id": "a", "date": active, "event_count": 1, "session_count": 2})
+        rows = []
+        for date in pd.date_range("2026-02-01", "2026-05-31"):
+            previous = active[active < date]
+            row = {"user_id": "a", "reference_date": date,
+                   "recency_days": (date - previous[-1]).days,
+                   "churn_label": int(not ((active > date) & (active <= date + pd.Timedelta(days=7))).any())}
+            for window in (7, 14, 21, 28):
+                count = int(((active >= date-pd.Timedelta(days=window)) & (active < date)).sum())
+                for name in DAYS + COUNTS:
+                    row[f"{name}_{window}d"] = count if name in DAYS else count * 2
+            rows.append(row)
+        cls.source = pd.DataFrame(rows)
+        cls.date = pd.Timestamp("2026-05-01")
+        cls.reference = cls.source[cls.source.reference_date.eq(cls.date)]
+
+    def build(self, window, source=None, daily=None, reference=None):
+        return build_experiment_features(
+            self.source if source is None else source,
+            self.reference if reference is None else reference,
+            self.daily if daily is None else daily, 0.7, 3.0, window)
+
+    def test_window_specific_columns_and_removed_groups(self):
+        for window, count in [(7, 13), (14, 29), (21, 37), (28, 45)]:
+            with self.subTest(window=window):
+                frame = self.build(window)
+                self.assertEqual(frame.shape, (1, count))
+                self.assertEqual(list(frame.columns), feature_columns(window))
+                self.assertFalse(any(name.startswith("matured_") for name in frame))
+                self.assertFalse(set(frame) & {"known_churn_run_log", "last_known_nonchurn_age_log",
+                    "has_known_nonchurn", "observed_span_days", "hist_label_mean", "has_hist"})
+
+    def test_removing_all_information_outside_window_does_not_change_inputs(self):
+        for window in (7, 14, 21, 28):
+            with self.subTest(window=window):
+                source = self.source[self.source.reference_date.between(self.date-pd.Timedelta(days=window), self.date)]
+                daily = self.daily[self.daily.date.between(self.date-pd.Timedelta(days=window), self.date-pd.Timedelta(days=1))]
+                np.testing.assert_allclose(self.build(window), self.build(window, source, daily), rtol=0, atol=1e-12)
+
+    def test_older_and_immature_labels_cannot_change_inputs(self):
+        for window in (7, 14, 21, 28):
+            source = self.source.copy()
+            mask = ((source.reference_date < self.date-pd.Timedelta(days=window)) |
+                    (source.reference_date > self.date-pd.Timedelta(days=8)))
+            source.loc[mask, "churn_label"] = 1-source.loc[mask, "churn_label"]
+            np.testing.assert_allclose(self.build(window), self.build(window, source), rtol=0, atol=1e-12)
+
+    def test_matured_outcome_is_rebuilt_from_raw_days_inside_window(self):
+        reference = self.reference[["user_id", "reference_date"]]
+        daily = pd.DataFrame({"user_id": ["a"], "date": [self.date-pd.Timedelta(days=14)], "event_count": [1], "session_count": [2]})
+        before = build_bounded_history(reference, daily, 14, 0.7)
+        last_day = daily.assign(date=self.date-pd.Timedelta(days=1))
+        after = build_bounded_history(reference, pd.concat([daily,last_day]), 14, 0.7)
+        self.assertEqual(before.last_label.iloc[0], 1)
+        self.assertEqual(after.last_label.iloc[0], 0)
+        self.assertAlmostEqual(before.hist_n.iloc[0], np.log1p(6))
+        self.assertAlmostEqual(before.hist_churn.iloc[0], (6+5*0.7)/11)
+
+    def test_csv_history_row_eligibility_is_not_an_input(self):
+        for window in (7,14,21,28):
+            np.testing.assert_allclose(self.build(window), self.build(window, source=self.source.iloc[:0]), rtol=0, atol=1e-12)
+
+    def test_vectorized_history_matches_independent_calendar_reconstruction(self):
+        for window in (14, 21, 28):
+            for target in (pd.Timestamp("2026-03-01"), pd.Timestamp("2026-04-10"), self.date):
+                reference = pd.DataFrame({"user_id": ["a"], "reference_date": [target]})
+                start = target-pd.Timedelta(days=window)
+                bounded = self.daily[self.daily.date.between(start, target-pd.Timedelta(days=1))]
+                labels, acts, sessions = [], [], []
+                for old in pd.date_range(start, target-pd.Timedelta(days=8)):
+                    if bounded[bounded.date.lt(old)].empty:
+                        continue
+                    future = bounded[bounded.date.between(old+pd.Timedelta(days=1), old+pd.Timedelta(days=7))]
+                    labels.append(float(future.empty))
+                for old in pd.date_range(start+pd.Timedelta(days=7), target-pd.Timedelta(days=1)):
+                    if bounded[bounded.date.lt(old)].empty:
+                        continue
+                    past = bounded[bounded.date.between(old-pd.Timedelta(days=7), old-pd.Timedelta(days=1))]
+                    acts.append(float(len(past)))
+                    sessions.append(float(np.log1p(past.session_count.sum())))
+                current = bounded[bounded.date.ge(target-pd.Timedelta(days=7))]
+                n = len(labels)
+                base_act = float(np.mean(acts)) if acts else 0.0
+                base_ses = float(np.mean(sessions)) if sessions else 0.0
+                expected = [(sum(labels)+3.5)/(n+5), labels[-1] if labels else 0.7,
+                    np.log1p(n), base_act, base_ses,
+                    len(current)-base_act if acts else 0.0,
+                    np.log1p(current.session_count.sum())-base_ses if acts else 0.0,
+                    float(bool(acts))]
+                result = build_bounded_history(reference, self.daily, window, 0.7)
+                np.testing.assert_allclose(result.iloc[0], expected, rtol=0, atol=1e-12)
+
+    def test_personal_baseline_excludes_rows_whose_seven_day_input_crosses_left_boundary(self):
+        for window in (14, 21, 28):
+            source = self.source.copy()
+            mask = source.reference_date.eq(self.date-pd.Timedelta(days=window-6))
+            source.loc[mask, ["active_days_7d", "session_count_7d"]] = [7, 1000]
+            np.testing.assert_allclose(self.build(window), self.build(window, source), rtol=0, atol=1e-12)
+
+    def test_personal_baseline_uses_only_complete_raw_seven_day_windows(self):
+        reference = self.reference[["user_id", "reference_date"]]
+        daily = pd.DataFrame({"user_id": ["a"], "date": [self.date-pd.Timedelta(days=14)], "event_count": [1], "session_count": [2]})
+        result = build_bounded_history(reference, daily, 14, 0.7)
+        self.assertAlmostEqual(result.hist_act.iloc[0], 1/7)
+        self.assertAlmostEqual(result.hist_ses.iloc[0], np.log1p(2)/7)
+        self.assertAlmostEqual(result.dev_act.iloc[0], -1/7)
+
+    def test_seven_day_version_has_no_matured_label_or_personal_baseline_group(self):
+        self.assertFalse(any(name.startswith(("hist_", "dev_", "has_base", "last_label")) for name in self.build(7)))
+
+    def test_longer_cumulative_windows_are_not_used(self):
+        for window in (7, 14, 21):
+            reference = self.reference.copy()
+            for bigger in range(window+7, 29, 7):
+                reference.loc[:, [f"{name}_{bigger}d" for name in DAYS+COUNTS]] = 9999
+            np.testing.assert_allclose(self.build(window), self.build(window, reference=reference), rtol=0, atol=1e-12)
+
+    def test_first_observation_before_window_is_not_an_input(self):
+        extra = pd.DataFrame({"user_id": ["a"], "date": [pd.Timestamp("1999-01-01")], "event_count": [1], "session_count": [2]})
+        for window in (7, 14, 21, 28):
+            np.testing.assert_allclose(self.build(window), self.build(window, daily=pd.concat([extra, self.daily])), rtol=0, atol=1e-12)
+
+    def test_recency_beyond_window_is_only_outside_flag(self):
+        reference = self.source[self.source.recency_days.gt(7)].iloc[[-1]].copy()
+        altered = reference.copy()
+        altered.recency_days = 10000
+        np.testing.assert_allclose(self.build(7, reference=reference), self.build(7, reference=altered), rtol=0, atol=1e-12)
+
+    def test_other_users_do_not_change_history(self):
+        other = self.source.assign(user_id="b", churn_label=1)
+        source = pd.concat([self.source, other], ignore_index=True)
+        for window in (7, 14, 21, 28):
+            np.testing.assert_allclose(self.build(window), self.build(window, source=source), rtol=0, atol=1e-12)
+
+    def test_default_configuration_matches_strict_28_days(self):
+        config = json.loads((ROOT / "models/performance_experiment/config.json").read_text(encoding="utf-8"))
+        self.assertEqual(config["feature_policy"], "strict_n_day_v1")
+        self.assertEqual(config["feature_columns"], feature_columns(28))
+        self.assertEqual(config["feature_count"], 45)
+
+    def test_default_model_averages_five_seeds(self):
+        import run_experiment
+        config = json.loads((ROOT / "models/performance_experiment/config.json").read_text(encoding="utf-8"))
+        features = self.build(28)
+        def factory(name, seed, metadata):
+            model = Mock()
+            model.predict_proba.return_value = np.array([[1-seed/10, seed/10]], dtype=np.float32)
+            return model
+        with patch.object(run_experiment, "make_model", side_effect=factory):
+            p = run_experiment.predict_features(features, Path("unused"), config)
+        np.testing.assert_allclose(p, np.mean(np.arange(5, dtype=np.float32)/10, dtype=np.float64), rtol=0, atol=1e-12)
 
 
 class ContinuityTests(unittest.TestCase):
-    def daily(self, dates, user="a"):
-        return pd.DataFrame({"user_id": user, "date": pd.to_datetime(dates), "event_count": 1})
+    def test_calendar_boundaries_and_full_window_inactive_run(self):
+        reference = pd.DataFrame({"user_id": ["a"], "reference_date": pd.to_datetime(["2026-01-08"])})
+        daily = pd.DataFrame({"user_id": "a", "date": pd.to_datetime(["2025-12-31", "2026-01-01", "2026-01-02", "2026-01-06", "2026-01-08"]), "event_count": 1})
+        result, counts = build_continuity(reference, daily, 7)
+        self.assertEqual(result.iloc[0].tolist(), [2, 3, 2])
+        self.assertEqual(counts.iloc[0], 3)
 
-    def reference(self, date, user="a"):
-        return pd.DataFrame({"user_id": [user], "reference_date": pd.to_datetime([date])})
-
-    def test_runs_and_first_observation(self):
-        result, count = build_continuity(self.reference("2026-01-08"),
-            self.daily(["2026-01-01", "2026-01-02", "2026-01-06"]))
-        self.assertEqual(list(result.iloc[0]), [2, 3, 2, 7])
-        self.assertEqual(count.iloc[0], 3)
-        result, _ = build_continuity(self.reference("2026-01-31"), self.daily(["2026-01-30"]))
-        self.assertEqual(list(result.iloc[0]), [1, 0, 1, 1])
-
-    def test_current_and_future_activity_excluded(self):
-        reference = self.reference("2026-02-01")
-        before = self.daily(["2026-01-03", "2026-01-04", "2026-01-31"])
-        after = pd.concat([before, self.daily(["2026-02-01", "2026-02-20"])], ignore_index=True)
-        a, count_a = build_continuity(reference, before)
-        b, count_b = build_continuity(reference, after)
-        pd.testing.assert_frame_equal(a, b)
-        pd.testing.assert_series_equal(count_a, count_b)
-        self.assertEqual(count_a.iloc[0], 2)
-
-    def test_other_users_and_reference_order(self):
-        reference = pd.concat([self.reference("2026-01-08", "b"), self.reference("2026-01-08")])
-        reference.index = [9, 2]
-        daily = pd.concat([self.daily(["2026-01-01", "2026-01-02", "2026-01-06"]),
-                           self.daily(["2026-01-07"], "b")], ignore_index=True)
-        result, count = build_continuity(reference, daily.sample(frac=1, random_state=1))
-        self.assertEqual(list(result.index), [9, 2])
-        self.assertEqual(list(count), [1, 3])
-
-    def test_no_past(self):
-        result, count = build_continuity(self.reference("2025-12-31"), self.daily(["2026-01-01"]))
-        self.assertTrue(np.equal(result.iloc[0], 0).all())
+    def test_no_activity_in_window(self):
+        reference = pd.DataFrame({"user_id": ["a"], "reference_date": pd.to_datetime(["2026-01-08"])})
+        daily = pd.DataFrame(columns=["user_id", "date", "event_count"])
+        result, count = build_continuity(reference, daily, 7)
+        self.assertEqual(result.iloc[0].tolist(), [0, 7, 0])
         self.assertEqual(count.iloc[0], 0)
 
-class HistoryFeatureTests(unittest.TestCase):
-
-    def setUp(self):
-        dates = pd.date_range('2026-01-01', periods=45)
-        self.data = pd.DataFrame({'user_id': 'user_a', 'reference_date': dates, 'churn_label': (np.arange(45) % 3 == 0).astype(int), 'active_days_7d': np.arange(45) % 8, 'session_count_7d': np.arange(45)})
-        self.prior = 0.7
-
-    def test_inclusive_calendar_boundaries(self):
-        data = self.data
-        t = pd.Timestamp('2026-02-10')
-        row = data.index[data.reference_date.eq(t)][0]
-        result = build_history_features(data, 28, self.prior).loc[row]
-        labels = data[data.reference_date.between(t - pd.Timedelta(days=28), t - pd.Timedelta(days=8))]
-        baseline = data[data.reference_date.between(t - pd.Timedelta(days=21), t - pd.Timedelta(days=1))]
-        self.assertEqual(len(labels), 21)
-        self.assertAlmostEqual(result.hist_label_mean, labels.churn_label.mean())
-        self.assertAlmostEqual(result.hist_churn, (labels.churn_label.sum() + 5 * self.prior) / 26)
-        self.assertEqual(result.last_label, labels.iloc[-1].churn_label)
-        self.assertAlmostEqual(result.hist_n, np.log1p(21))
-        self.assertAlmostEqual(result.hist_act, baseline.active_days_7d.mean())
-        self.assertAlmostEqual(result.hist_ses, np.log1p(baseline.session_count_7d).mean())
-        self.assertAlmostEqual(result.dev_act, data.loc[row, 'active_days_7d'] - baseline.active_days_7d.mean())
-
-    def test_unmatured_labels_cannot_change_current_features(self):
-        t = pd.Timestamp('2026-02-10')
-        row = self.data.index[self.data.reference_date.eq(t)][0]
-        before = build_history_features(self.data, 28, self.prior).loc[row]
-        changed = self.data.copy()
-        mask = changed.reference_date.ge(t - pd.Timedelta(days=7))
-        changed.loc[mask, 'churn_label'] = 1 - changed.loc[mask, 'churn_label']
-        after = build_history_features(changed, 28, self.prior).loc[row]
-        np.testing.assert_allclose(before, after)
-        changed = self.data.copy()
-        boundary = changed.reference_date.eq(t - pd.Timedelta(days=8))
-        changed.loc[boundary, 'churn_label'] = 1 - changed.loc[boundary, 'churn_label']
-        after = build_history_features(changed, 28, self.prior).loc[row]
-        self.assertNotEqual(before.last_label, after.last_label)
-
-    def test_missing_days_are_not_counted_as_rows(self):
-        data = self.data.drop(index=[15, 18, 21, 30, 33]).sample(frac=1, random_state=0)
-        t = pd.Timestamp('2026-02-10')
-        result = build_history_features(data, 14, self.prior)
-        row = data.index[data.reference_date.eq(t)][0]
-        expected = data[data.reference_date.between(t - pd.Timedelta(days=14), t - pd.Timedelta(days=8))]
-        self.assertAlmostEqual(result.loc[row, 'hist_n'], np.log1p(len(expected)))
-        self.assertAlmostEqual(result.loc[row, 'hist_label_mean'], expected.churn_label.mean())
-        self.assertTrue(result.index.equals(data.index))
-
-    def test_seven_days_and_no_history_fallback(self):
-        result = build_history_features(self.data, 7, self.prior)
-        np.testing.assert_allclose(result[['hist_churn', 'hist_label_mean', 'last_label']], self.prior)
-        np.testing.assert_allclose(result.iloc[:, 3:], 0)
-        result = build_history_features(self.data, 28, self.prior)
-        self.assertEqual(result.iloc[0].has_hist, 0)
-        self.assertEqual(result.iloc[0].has_base, 0)
-        self.assertEqual(result.iloc[0].dev_act, 0)
-
-    def test_users_are_isolated(self):
-        other = self.data.assign(user_id='user_b', churn_label=1)
-        both = pd.concat([self.data, other], ignore_index=True)
-        combined = build_history_features(both, 28, self.prior)
-        alone = build_history_features(self.data, 28, self.prior)
-        np.testing.assert_allclose(combined.iloc[:len(alone)], alone)
-
-class LongHistoryTests(unittest.TestCase):
-
-    def history(self):
-        return pd.DataFrame({'user_id': ['a'] * 100, 'reference_date': pd.date_range('2026-01-01', periods=100), 'churn_label': np.arange(100) % 2})
-
-    def test_history_maturity_boundary(self):
-        data = self.history()
-        original = build_long_history(data, 0.8)
-        changed = data.copy()
-        changed.loc[changed.reference_date > pd.Timestamp('2026-02-10') - pd.Timedelta(days=8), 'churn_label'] = 1
-        target = data.index[data.reference_date.eq('2026-02-10')][0]
-        np.testing.assert_array_equal(original.loc[target], build_long_history(changed, 0.8).loc[target])
-        boundary = data.index[data.reference_date.eq('2026-02-02')][0]
-        changed.loc[boundary, 'churn_label'] = 1 - data.loc[boundary, 'churn_label']
-        self.assertNotEqual(original.loc[target, 'matured_rate_all'], build_long_history(changed, 0.8).loc[target, 'matured_rate_all'])
-
-    def test_history_counts_and_prior(self):
-        data = self.history()
-        result = build_long_history(data, 0.8)
-        self.assertEqual(result.loc[0, 'matured_rate_all'], 0.8)
-        self.assertEqual(result.loc[0, 'matured_count_log_all'], 0)
-        target = 99
-        count = 92
-        self.assertAlmostEqual(result.loc[target, 'matured_count_log_all'], np.log1p(count))
-        self.assertAlmostEqual(result.loc[target, 'matured_rate_all'], (data.iloc[:count].churn_label.sum() + 4) / (count + 5))
-
-    def test_history_user_isolation_and_order(self):
-        data = self.history()
-        other = data.copy()
-        other.user_id = 'b'
-        other.churn_label = 1
-        both = pd.concat([data, other], ignore_index=True).sample(frac=1, random_state=1)
-        result = build_long_history(both, 0.8)
-        self.assertTrue(result.index.equals(both.index))
-        expected = build_long_history(data, 0.8)
-        np.testing.assert_array_equal(result.loc[data.index], expected)
+    def test_duplicate_activity_dates_are_rejected(self):
+        reference = pd.DataFrame({"user_id": ["a"], "reference_date": pd.to_datetime(["2026-01-08"])})
+        daily = pd.DataFrame({"user_id": ["a", "a"], "date": pd.to_datetime(["2026-01-01"]*2), "event_count": 1})
+        with self.assertRaises(ValueError):
+            build_continuity(reference, daily, 7)
 
 
-class DefaultConfigurationTests(unittest.TestCase):
-    def test_default_features_match_54_column_configuration(self):
-        import json
-        from common import DAYS, COUNTS
-        row = {"user_id": "a", "reference_date": pd.Timestamp("2026-04-10"),
-               "churn_label": 0, "recency_days": 1}
-        for window in (7, 14, 21, 28):
-            for name in DAYS + COUNTS:
-                row[f"{name}_{window}d"] = 0
-        source = pd.DataFrame([row])
-        daily = pd.DataFrame(columns=["user_id", "date", "event_count"])
-        result = build_experiment_features(source, source, daily, 0.5, 2.0)
-        config = json.loads((ROOT / "models/performance_experiment/config.json").read_text(encoding="utf-8"))
-        self.assertEqual(result.shape, (1, 54))
-        self.assertEqual(list(result.columns), config["feature_columns"])
-        self.assertFalse(any("56d" in name or "84d" in name for name in result.columns))
-        self.assertEqual(len(build_long_history(source, 0.5).columns), 6)
-
-    def test_default_prediction_is_mean_of_five_xgboost_probabilities(self):
-        import json
-        from unittest.mock import patch, Mock
-        import run_experiment
-        config = json.loads((ROOT / "models/performance_experiment/config.json").read_text(encoding="utf-8"))
-        features = pd.DataFrame(np.zeros((2, 54)), columns=config["feature_columns"])
-        values = [np.array([0.1 + seed * 0.1, 0.8 - seed * 0.1], dtype=np.float32)
-                  for seed in range(5)]
-        def factory(name, seed, metadata):
-            self.assertEqual(name, "xgboost")
-            model = Mock()
-            model.predict_proba.return_value = np.column_stack([1-values[seed], values[seed]])
-            return model
-        with patch.object(run_experiment, "make_model", side_effect=factory):
-            result = run_experiment.predict_features(features, Path("unused"), config)
-        np.testing.assert_array_equal(result, np.mean(np.asarray(values, dtype=np.float64), axis=0))
+if __name__ == "__main__":
+    unittest.main()
