@@ -1,0 +1,38 @@
+:root { --mint: #00896f; --ink: #14212d; }
+.stApp {
+  background: #f4f7fa;
+  color: var(--ink);
+  font-family: "Malgun Gothic", "Apple SD Gothic Neo", sans-serif;
+}
+[data-testid="stMainBlockContainer"] {
+  max-width: 1480px;
+  padding-top: 2.4rem;
+  padding-bottom: 2rem;
+}
+[data-testid="stSidebar"] { background: white; border-right: 1px solid #dfe7eb; }
+.brand { font-size: 1.8rem; font-weight: 800; margin: .6rem 0 2.5rem; color: #14212d; }
+.brand span { color: var(--mint); margin-right: .35rem; }
+h1 { font-size: 2.15rem !important; letter-spacing: -.045rem; }
+h3 { letter-spacing: -.03rem; }
+[data-testid="stMetricValue"] { font-weight: 750; font-size: 2rem; }
+[data-testid="stMetricLabel"] { color: #425265; }
+[data-testid="stVerticalBlockBorderWrapper"] > div { border-radius: 13px; }
+[data-testid="stVerticalBlockBorderWrapper"] { background: white; }
+[data-testid="stTextInput"] input { background: #fff; }
+[data-testid="stButton"] button { border-radius: 9px; min-height: 2.5rem; }
+[data-testid="stBaseButton-primary"] { background: var(--mint); border-color: var(--mint); }
+.st-key-user_details { background: #eefbf6; border-radius: 10px; }
+.st-key-risk_list { background: white; border-radius: 14px; }
+.st-key-risk_list hr { margin: .5rem 0; border-color: #edf0f3; }
+.st-key-risk_list [data-testid="stButton"] button:not([kind="primary"]) { color: #007e67; }
+.criterion { color: #536477; font-size: .95rem; padding: .65rem .3rem; }
+.risk-cell { display: flex; align-items: center; gap: 1rem; min-height: 2.5rem; }
+.risk-track { flex: 1; height: 11px; background: #edf0f2; border-radius: 8px; overflow: hidden; }
+.risk-fill { height: 100%; border-radius: 8px; background: #ff806f; }
+.risk-cell strong { min-width: 4rem; font-size: 1rem; }
+[data-testid="stSidebar"] [role="radiogroup"] label { border-radius: 10px; padding: .7rem .8rem; margin-bottom: .35rem; }
+[data-testid="stSidebar"] [role="radiogroup"] label:has(input:checked) { color: #006f5b; background: #e4f8f1; font-weight: 700; }
+@media (max-width: 850px) {
+  [data-testid="stMainBlockContainer"] { padding: 1.5rem 1rem; }
+  .risk-cell { gap: .4rem; }
+}
