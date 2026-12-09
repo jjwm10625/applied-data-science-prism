@@ -1,28 +1,25 @@
 ﻿"""Hilingual 관리자용 발송 대상 조회 화면."""
 
 from html import escape
-from io import BytesIO
 import base64
 import math
 import os
 from pathlib import Path
-import re
 import xml.etree.ElementTree as ET
 import zipfile
 
 import pandas as pd
 import streamlit as st
 
-from data import filter_targets, load_decisions
+from data import filter_targets, load_decisions, load_profiles, profile_fingerprint
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-LOCAL_CSV = PROJECT_ROOT / "processed_kst" / "발송대상판정_전체일자.csv"
-DOWNLOAD_CSV = Path.home() / "Downloads" / "발송대상판정_전체일자.csv"
+LOCAL_CSV = PROJECT_ROOT / "processed_kst" / "notification_targets" / "notification_targets_daily_all.csv"
+LOCAL_PROFILES = PROJECT_ROOT / "src" / "notification" / "results"
 STYLE_PATH = Path(__file__).with_name("styles.css")
 LOGO_PATH = PROJECT_ROOT / "assets" / "images" / "hilingual-branding.svg"
 USER_COLUMN_WIDTHS = [2.1, 2.7, 1.25, 1.4, 1.3, 1.3, 1.35]
-PROFILE_COLUMNS = ["preferred_hour", "preferred_weekday", "preferred_feature"]
 FEATURE_LABELS = {"diary": "일기", "vocabulary": "단어", "pronunciation": "발음", "social": "소셜", "Unknown": "확인 불가"}
 WEEKDAY_LABELS = dict(zip(["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"], ["월요일", "화요일", "수요일", "목요일", "금요일", "토요일", "일요일"]))
 SCREEN_STYLE = """
@@ -154,7 +151,7 @@ def default_csv() -> str:
     configured = os.environ.get("HILINGUAL_DECISIONS_CSV")
     if configured:
         return configured
-    return str(LOCAL_CSV if LOCAL_CSV.is_file() else DOWNLOAD_CSV)
+    return str(LOCAL_CSV)
 
 
 @st.cache_data(show_spinner=False, max_entries=2)
@@ -164,69 +161,8 @@ def cached_decisions(path: str, modified_ns: int, size: int) -> pd.DataFrame:
 
 
 @st.cache_data(show_spinner=False, max_entries=2)
-def cached_profiles(path: str, modified_ns: int, size: int) -> pd.DataFrame:
-    """날짜별 앱 연동용 CSV를 압축 해제 없이 읽는다."""
-    frames = []
-    summary = None
-    with zipfile.ZipFile(path) as archive:
-        for member in archive.infolist():
-            name = Path(member.filename).name
-            if name == "batch_validation_summary.csv":
-                if summary is not None:
-                    raise ValueError("ZIP에 개인화 검증 요약표가 중복되어 있습니다.")
-                summary = pd.read_csv(BytesIO(archive.read(member)), encoding="utf-8-sig")
-            match = re.fullmatch(r"personalized_notification_app_(\d{4}-\d{2}-\d{2})\.csv", name)
-            if not match:
-                continue
-            frame = pd.read_csv(BytesIO(archive.read(member)), encoding="utf-8-sig", dtype="string")
-            required = {"user_id", *PROFILE_COLUMNS}
-            if not required.issubset(frame.columns):
-                raise ValueError(f"{name}의 개인화 필수 컬럼을 확인해 주세요.")
-            frame = frame[["user_id", *PROFILE_COLUMNS]].copy()
-            frame["user_id"] = frame["user_id"].str.strip()
-            if frame["user_id"].isna().any() or frame["user_id"].eq("").any():
-                raise ValueError(f"{name}에 비어 있는 사용자 ID가 있습니다.")
-            frame["reference_date"] = pd.to_datetime(match[1], format="%Y-%m-%d")
-            for column in PROFILE_COLUMNS:
-                frame[column] = frame[column].str.strip().replace("", pd.NA)
-            hours = pd.to_numeric(frame["preferred_hour"], errors="coerce")
-            invalid_hour = frame["preferred_hour"].notna() & (
-                hours.isna() | ~hours.between(0, 23) | hours.mod(1).ne(0)
-            )
-            if invalid_hour.any():
-                raise ValueError(f"{name}의 선호 시간은 0~23의 정수여야 합니다.")
-            if (frame["preferred_weekday"].notna() & ~frame["preferred_weekday"].isin(WEEKDAY_LABELS)).any():
-                raise ValueError(f"{name}의 요일 표기를 확인해 주세요.")
-            frame["preferred_hour"] = hours.astype("Int64")
-            frames.append(frame)
-    if not frames:
-        raise ValueError("날짜별 personalized_notification_app_YYYY-MM-DD.csv 파일이 없습니다.")
-    profiles = pd.concat(frames, ignore_index=True)
-    if profiles.empty:
-        raise ValueError("개인화 CSV에 사용자 데이터가 없습니다.")
-    if profiles.duplicated(["user_id", "reference_date"]).any():
-        raise ValueError("개인화 ZIP에 동일한 사용자·파일 기준일이 중복되어 있습니다.")
-
-    # 실제 프로필 기준일은 제공된 검증표에서 당일 사용이 확인되는 경우만 표시한다.
-    profiles["profile_reference_date"] = pd.NaT
-    summary_columns = {"reference_date", "generated_rows", "exact_date_profile", "previous_date_profile", "no_profile", "duplicate_user_id"}
-    if summary is not None and summary_columns.issubset(summary.columns):
-        summary["reference_date"] = pd.to_datetime(summary["reference_date"], errors="coerce")
-        if summary["reference_date"].isna().any() or summary["reference_date"].duplicated().any():
-            raise ValueError("개인화 검증표의 기준일이 올바르지 않거나 중복되어 있습니다.")
-        counts = profiles.groupby("reference_date").size()
-        for column in summary_columns - {"reference_date"}:
-            summary[column] = pd.to_numeric(summary[column], errors="coerce")
-        exact = summary.loc[
-            summary["generated_rows"].eq(summary["reference_date"].map(counts))
-            & summary["exact_date_profile"].eq(summary["generated_rows"])
-            & summary["previous_date_profile"].eq(0)
-            & summary["no_profile"].eq(0)
-            & summary["duplicate_user_id"].eq(0), "reference_date"
-        ]
-        matched = profiles["reference_date"].isin(exact)
-        profiles.loc[matched, "profile_reference_date"] = profiles.loc[matched, "reference_date"]
-    return profiles
+def cached_profiles(path: str, fingerprint: tuple) -> pd.DataFrame:
+    return load_profiles(Path(path))
 
 
 def personal_summary(user: pd.Series) -> tuple[str, str, str]:
@@ -375,7 +311,7 @@ def render_targets(data: pd.DataFrame, dataset_key: tuple, profiles: pd.DataFram
 
         st.caption(f"선택한 기준일의 이탈 위험 사용자 {len(filtered):,}명")
         if profiles is None:
-            st.caption("개인화 ZIP을 연결하면 선호 기능·요일·시간을 표시합니다.")
+            st.caption("개인화 CSV 폴더 또는 ZIP을 연결하면 선호 기능·요일·시간을 표시합니다.")
         elif all_targets.get("_profile_match", pd.Series(dtype=bool)).isna().any():
             missing_count = int(all_targets["_profile_match"].isna().sum())
             st.caption(f"이 날짜의 개인화 정보가 없는 사용자 {missing_count:,}명은 ‘개인화 없음’으로 표시합니다.")
@@ -451,14 +387,14 @@ def render_data_guide(data: pd.DataFrame, profiles: pd.DataFrame | None) -> None
         st.markdown(
             "- 목록에는 **선호 기능·주요 요일·주요 시간**을 요약해 표시합니다.\n"
             "- **정보 보기**에서는 이용 패턴과 개인화 파일·프로필 기준일을 확인합니다.\n"
-            "- 날짜별 앱 연동용 CSV를 ZIP에서 읽어 **사용자 ID와 파일 기준일이 모두 일치할 때만** 연결합니다.\n"
+            "- 날짜별 앱 연동용 CSV를 폴더 또는 ZIP에서 읽어 **사용자 ID와 파일 기준일이 모두 일치할 때만** 연결합니다.\n"
             "- 다른 날짜의 개인화 결과는 자동으로 대신 사용하지 않습니다.\n"
             "- **개인화 없음**은 해당 날짜·사용자의 결과가 연결되어 있지 않다는 뜻입니다.\n"
-            "- **확인 불가**는 결과 행은 있지만 해당 선호 값이 없거나 기능이 Unknown으로 제공된 경우입니다.\n"
+            "- **확인 불가**는 결과 행은 있지만 해당 선호 값이 없거나 Unknown으로 제공된 경우입니다.\n"
             "- 시각은 KST 시간 단위로 표시합니다. 알림 발송 시각을 정한 값은 아닙니다."
         )
         if profiles is None:
-            st.info("개인화 ZIP 연결 전입니다. 데이터 연결 설정에서 파일 경로를 지정해 주세요.")
+            st.info("개인화 연결 전입니다. 데이터 연결 설정에서 CSV 폴더 또는 ZIP 경로를 지정해 주세요.")
         else:
             start, end = profiles["reference_date"].agg(["min", "max"])
             st.write(
@@ -487,8 +423,8 @@ def render_data_guide(data: pd.DataFrame, profiles: pd.DataFrame | None) -> None
             "2. 사용자 ID를 검색하고 예측 확률이 높은 순 또는 낮은 순으로 목록을 정렬합니다.\n"
             "3. 정보 보기를 눌러 해당 사용자 행 아래의 상세정보를 확인합니다.\n"
             "4. 다른 사용자를 열면 기존 상세정보가 접힙니다.\n\n"
-            "새 CSV를 받으면 왼쪽 데이터 연결 설정에서 경로를 지정합니다. "
-            "같은 경로의 파일을 교체한 경우에는 페이지를 새로고침하면 수정 시각과 용량을 확인해 다시 읽습니다."
+            "결과를 생성한 위치를 왼쪽 데이터 연결 설정에 지정합니다. "
+            "페이지를 새로고침하면 CSV·ZIP의 수정 시각과 용량, 폴더 안의 날짜별 파일 추가·삭제·수정을 확인해 다시 읽습니다."
         )
 
 
@@ -500,16 +436,15 @@ def main() -> None:
         menu = st.radio("관리 메뉴", ["이탈 위험 사용자", "데이터 안내"], label_visibility="collapsed")
         with st.expander("데이터 연결 설정"):
             csv_input = st.text_input("발송 대상 CSV 경로", value=default_csv(), key="csv_path")
-            local_profiles = PROJECT_ROOT / "processed_kst" / "results_batch.zip"
             profiles_input = st.text_input(
-                "개인화 ZIP 경로 (선택)",
+                "개인화 CSV 폴더 또는 ZIP 경로 (선택)",
                 value=os.environ.get(
-                    "HILINGUAL_PROFILES_ZIP",
-                    str(local_profiles if local_profiles.is_file() else Path.home() / "Downloads" / "results_batch.zip"),
+                    "HILINGUAL_PROFILES_PATH",
+                    os.environ.get("HILINGUAL_PROFILES_ZIP", str(LOCAL_PROFILES)),
                 ),
                 key="profiles_path",
             )
-            st.caption("상대 경로는 프로젝트 루트 기준입니다. 파일 교체 시 수정 시각과 용량으로 갱신합니다.")
+            st.caption("상대 경로는 프로젝트 루트 기준입니다. 결과 파일을 갱신한 뒤 페이지를 새로고침해 주세요.")
         st.caption("Hilingual 운영자")
 
     if not csv_input.strip():
@@ -535,10 +470,10 @@ def main() -> None:
             profiles_path = PROJECT_ROOT / profiles_path
         try:
             profiles_path = profiles_path.resolve()
-            profile_stat = profiles_path.stat()
+            fingerprint = profile_fingerprint(profiles_path)
             with st.spinner("날짜별 개인화 정보를 확인하고 있습니다…"):
-                profiles = cached_profiles(str(profiles_path), profile_stat.st_mtime_ns, profile_stat.st_size)
-            profile_key = (str(profiles_path), profile_stat.st_mtime_ns, profile_stat.st_size)
+                profiles = cached_profiles(str(profiles_path), fingerprint)
+            profile_key = (str(profiles_path), fingerprint)
         except (OSError, UnicodeError, ValueError, pd.errors.ParserError, zipfile.BadZipFile, RuntimeError) as exc:
             st.warning(f"개인화 정보를 연결할 수 없습니다. 위험 사용자 목록만 표시합니다. {exc}")
 
