@@ -1,173 +1,188 @@
-﻿# Hilingual 관리자 대시보드
+# Hilingual 관리자 대시보드
 
-선택한 기준일의 이탈 위험 사용자와 7일 미접속 예측 확률, 개인화 이용 패턴을 확인하는 Streamlit 화면입니다.
-프로젝트에서 생성한 이탈 예측·개인화 결과를 읽어 운영자용 조회 화면을 제공합니다.
+기준일별 이탈 위험 사용자와 향후 7일 미접속 예측 확률, 선호 기능·주요 이용 요일·시간을 확인하는 Streamlit 관리자 화면입니다.
+모델·개인화 코드의 생성 결과를 조회하며, 실제 알림 발송은 별도 서버가 담당합니다.
 
-## 전체 프로젝트에서의 실행 흐름
+## 설치 및 실행
 
-최종 `main`에서는 다음 흐름으로 결과를 생성하고 연결합니다.
+명령은 **프로젝트 루트의 Windows PowerShell**에서 실행합니다. Python 3.11 환경에서 실행을 확인했습니다.
+대시보드를 열기 전에 아래의 판정·개인화 결과를 준비합니다. 새로 clone한 저장소에는 생성 결과와 가상환경이 자동으로 복원되지 않습니다.
 
-1. **전처리**: 원본 행동 로그에서 `processed_kst/churn_features.csv`와
-   `processed_kst/notification_features_weekday.csv` 등 모델·개인화 입력 데이터를 생성합니다.
-2. **이탈 예측**: 확정 모델로 사용자·기준일별 예측 확률과 위험군 판정 결과를 생성합니다.
-3. **개인화 정보 추출**: 판정 대상에 대해 선호 기능·요일·시간 정보를 생성합니다.
-4. **결과 활용**: 대시보드는 두 결과를 사용자 ID와 기준일로 연결해 표시하고,
-   알람 서버는 팀에서 확정한 입력 형식에 맞춰 결과를 활용합니다.
+### 1. 가상환경 준비
 
-대시보드를 실행하기 전에 이탈 예측과 개인화 결과 생성이 완료되어 있어야 합니다.
-대시보드는 모델 학습이나 개인화 추출을 자체 실행하지 않고 생성된 파일을 읽습니다.
-알림 발송은 알람 서버가 담당합니다.
-
-`run.sh`는 전처리까지 실행합니다. 최신 팀 코드의 `final_model/export_notification_targets.py`는
-사용자·기준일별 판정 CSV를 생성하며, `src/notification/personalized_notification.py`는
-한 날짜의 판정 CSV를 입력받아 개인화 결과를 생성합니다.
-현재 전체 단계를 자동으로 실행하는 단일 명령은 없으므로 아래 순서대로 실행합니다.
-모델 성능 비교 CSV와 NPZ는 대시보드 입력인 판정 CSV와 구분합니다.
-
-### 팀 코드와 연결할 때의 실행 순서
-
-최신 팀 코드와 대시보드가 같은 작업 공간에 있어야 합니다.
-`final_model/`이 아직 없다면 이 README의 모델 명령은 실행할 수 없습니다.
-Windows에서는 프로젝트 루트에서 기존 전처리 스크립트를 다음 순서로 실행할 수 있습니다.
+프로젝트별 라이브러리 관리를 위해 **가상환경 사용을 권장**합니다. 필수는 아니지만 아래 명령은 `.venv` 기준입니다.
+가상환경이 없을 때만 생성합니다.
 
 ```powershell
-$steps = 'preprocess', 'build_churn_features', 'build_notification_features', 'add_weekday_hours', 'validate_features', 'validate_behavior_union'
-foreach ($step in $steps) {
-    .\.venv\Scripts\python.exe -u -X utf8 ".\src\preprocessing\$step.py"
-    if ($LASTEXITCODE -ne 0) { throw "전처리 실패: $step" }
-}
+python -m venv .venv
 ```
 
-기존 전처리 결과는 같은 이름으로 갱신됩니다. 실행 환경에 전처리 의존성, scikit-learn,
-XGBoost가 준비되어 있어야 하며, 원본 데이터는 수정하지 않습니다.
-판정 CSV는 다음 명령으로 대시보드 기본 위치에 생성합니다.
-출력 폴더는 모델 코드의 고정값이 아니라 이 대시보드에서 사용하는 연결 위치입니다.
-
-```powershell
-.\.venv\Scripts\python.exe -u -X utf8 .\final_model\export_notification_targets.py .\processed_kst\churn_features.csv .\processed_kst\notification_targets
-```
-
-이 명령은 모델을 학습하고 Validation에서 임계값을 선정한 뒤 전체일자 판정 CSV와
-날짜별 대상 CSV를 생성합니다. 기존 평가 결과 파일을 읽기만 하는 명령은 아닙니다.
-
-개인화 코드는 날짜별 `processed_kst/notification_targets/by_date/notification_targets_YYYY-MM-DD.csv`를
-입력받고 `src/notification/results/`에 앱용·분석용 CSV를 저장합니다.
-현재 팀 코드에는 다음 실행 조건이 있으므로 전체 재실행 전에 연결을 확인해야 합니다.
-
-- 한 번에 한 날짜를 처리하며 전체일자 판정 CSV는 입력할 수 없습니다.
-- 개인화 입력 `notification_features_weekday.csv`는 스크립트와 같은 폴더에서 찾습니다.
-  전처리 출력은 `processed_kst/`이므로 해당 경로 연결은 별도 정리가 필요합니다.
-  대시보드는 이를 해결하기 위해 CSV를 자동 복사하거나 팀 코드를 수정하지 않습니다.
-- 대시보드는 생성된 날짜만 연결합니다. 개인화 결과를 만들지 않은 날짜의 위험군은
-  목록에 남고 `개인화 없음`으로 표시됩니다.
-
-이 입력 연결과 날짜별 생성이 완료된 뒤 Streamlit을 실행해 검증합니다.
-알람 서버의 실행·발송은 대시보드 실행에 포함하지 않습니다.
-
-## 실행
-
-프로젝트 루트의 Windows PowerShell에서 실행합니다.
-
-```powershell
-.\.venv\Scripts\python.exe -m streamlit run .\dashboard\app.py
-```
-
-의존성을 처음 준비하는 환경에서는 아래 명령을 먼저 실행합니다.
+### 2. 대시보드 라이브러리 설치
 
 ```powershell
 .\.venv\Scripts\python.exe -X utf8 -m pip install -r .\dashboard\requirements.txt
 ```
 
-종료는 터미널에서 `Ctrl+C`입니다. Streamlit과 pandas를 사용합니다.
+Streamlit과 pandas가 설치됩니다. `-X utf8`은 Windows에서 한글이 포함된 의존성 파일을 읽을 때 발생할 수 있는 인코딩 오류를 방지합니다.
 
-## 데이터 연결
-
-전체 실행에서 생성한 결과를 다음 입력 규격에 맞춰 연결합니다.
-아래 경로는 현재 대시보드가 지원하는 프로젝트 내부 기본 위치이며,
-최종 출력 위치가 달라지면 환경 변수 또는 화면 설정에서 지정할 수 있습니다.
-
-| 결과 | 대시보드 기본 입력 위치 |
-| --- | --- |
-| 사용자·기준일별 예측 및 판정 | `processed_kst/notification_targets/notification_targets_daily_all.csv` |
-| 날짜별 개인화 결과 CSV 폴더 | `src/notification/results/` |
-
-판정 CSV 경로는 다음 우선순위로 결정합니다.
-
-1. 환경 변수 `HILINGUAL_DECISIONS_CSV`
-2. 프로젝트의 `processed_kst/notification_targets/notification_targets_daily_all.csv`
-
-왼쪽 **데이터 연결 설정**에서도 절대 경로나 프로젝트 루트 기준 상대 경로를 지정할 수 있습니다.
-CSV를 복사하지 않고 기존 위치에서 읽습니다. 수정 시각 또는 용량이 달라지면 캐시를 갱신합니다.
-최종 코드가 생성하는 결과 경로와 이 설정을 맞춥니다. 컬럼 구조가 바뀌면 로더도 확인해야 합니다.
-생성 결과가 없을 때 Downloads의 이전 결과를 자동으로 대신 읽지 않습니다.
-기존에 전달받은 파일을 확인하려면 화면 설정 또는 환경 변수에 그 경로를 명시합니다.
-
-개인화 결과는 **CSV 폴더 또는 ZIP**에서 읽습니다. 폴더를 지정하면 ZIP을 만들 필요가 없고,
-ZIP을 지정하면 압축 해제 없이 읽습니다. 경로 우선순위는 다음과 같습니다.
-
-1. 환경 변수 `HILINGUAL_PROFILES_PATH`
-2. 기존 ZIP 설정과의 호환용 환경 변수 `HILINGUAL_PROFILES_ZIP`
-3. 프로젝트의 `src/notification/results/`
-
-왼쪽 데이터 연결 설정에서도 개인화 폴더 또는 ZIP 경로를 변경할 수 있습니다.
-날짜별 파일명은 `personalized_notification_app_YYYY-MM-DD.csv`이며,
-`user_id`, `preferred_hour`, `preferred_weekday`, `preferred_feature` 컬럼을 사용합니다.
-폴더의 바로 아래에 있는 앱용 파일만 읽으며 분석용 CSV는 읽지 않습니다.
-폴더 내 날짜별 파일의 추가·삭제·수정도 새로고침 시 캐시에 반영됩니다.
-
-전체 파이프라인을 실행할 때는 다운로드 폴더에 의존하지 않도록 프로젝트의 생성 결과 경로를 지정합니다.
-원본 데이터와 생성된 CSV·ZIP은 기존 `.gitignore` 정책에 따라 관리하며,
-저장소에는 코드와 실행 방법을 기록합니다.
+### 3. 실행 및 접속
 
 ```powershell
-$env:HILINGUAL_DECISIONS_CSV = 'processed_kst/notification_targets/notification_targets_daily_all.csv'
-$env:HILINGUAL_PROFILES_PATH = 'src/notification/results'
 .\.venv\Scripts\python.exe -m streamlit run .\dashboard\app.py
 ```
 
-필수 컬럼은 `user_id`, `reference_date`, `churn_prob`, `threshold`, `send_flag`입니다.
-`recency_days`, `tenure_days`, `version`은 제공되는 경우에 읽습니다.
-사용자 ID는 문자열로 보존하며 동일한 `(user_id, reference_date)` 중복은 오류로 표시합니다.
-`actual_churn` 등 실제 정답 컬럼은 화면 데이터에 불러오지 않습니다.
+`.venv` 안의 Python을 직접 지정하므로 가상환경을 별도로 활성화할 필요는 없습니다.
 
-개인화 결과를 전체일자 CSV로 통일하는 경우에는 `reference_date` 컬럼이 필요하며,
-현재 날짜별 입력 로더도 그 형식에 맞춰 변경해야 합니다. 출력 형식은 관련 담당자와 함께 확정합니다.
+- **접속:** 브라우저가 열리지 않으면 터미널의 Local URL을 엽니다. 기본 주소는 `http://localhost:8501`입니다.
+- **종료:** 실행 중인 터미널에서 `Ctrl+C`를 누릅니다.
+- **기본 경로 사용:** 결과가 아래 위치에 있으면 환경 변수나 별도 경로 입력은 필요하지 않습니다.
+- **공유:** `localhost`는 현재 PC의 주소이므로 이 주소만 전달해서 팀원이 접속할 수는 없습니다.
 
-## 화면 동작
+## 대시보드에 연결하는 데이터
 
-- 기준일은 CSV에 존재하는 날짜에서 선택하며 최신 날짜를 처음 표시합니다.
-- 분석 사용자 수와 발송 대상 수는 선택한 날짜의 고유 사용자 기준입니다.
-- 발송 대상은 `send_flag=1`로 결정합니다. 저장된 확률과 임계값으로 다시 판정하지 않습니다.
-- 사용자 목록은 예측 확률 내림차순이 기본이며 오름차순, ID 부분 검색과 10명 단위 페이지 이동을 지원합니다.
-- 상단은 분석 사용자 수·이탈 위험 사용자 수·위험 사용자 비율을 표시합니다.
-- 사용자 행의 정보 보기 버튼을 누르면 이용 패턴 상세 영역을 열 수 있습니다.
-- 기준일이나 데이터 파일이 변경되면 상세 화면과 검색 조건을 초기화합니다.
-- 최근 활동은 CSV의 `recency_days`를 그대로 `N일 전`으로 표시합니다.
+| 구분 | 기본 경로 | 내용 |
+| --- | --- | --- |
+| 이탈 예측 모델 결과 | `processed_kst/notification_targets/notification_targets_daily_all.csv` | 사용자·기준일별 예측 확률, 임계값, 위험군 판정 |
+| 개인화 코드 결과 | `src/notification/results/` | 날짜별 사용자 선호 기능·요일·시간 |
 
-## 개인화 연결과 표시 기준
+- 판정 CSV는 `send_flag=0`과 `send_flag=1`이 모두 있는 **전체일자 파일**을 사용합니다. 날짜별 위험군 전용 파일만 넣으면 전체 분석 사용자 집계를 확인할 수 없습니다.
+- 개인화 폴더에서는 바로 아래의 `personalized_notification_app_YYYY-MM-DD.csv`를 읽습니다. 분석용 CSV는 읽지 않습니다.
+- 학습용 `churn_features.csv`나 모델 성능 비교 CSV·NPZ는 대시보드 판정 입력이 아닙니다.
+- Downloads의 이전 파일을 자동으로 대신 읽지 않습니다.
 
-- 먼저 판정 CSV에서 선택한 기준일의 `send_flag=1` 사용자를 고릅니다.
-- 개인화 CSV의 파일명에서 날짜를 읽어 같은 날짜의 결과만 고릅니다.
-- 사용자 ID와 날짜를 함께 키로 사용해 왼쪽 결합합니다. 다른 날짜의 프로필은 대신 연결하지 않습니다.
-- `validate="one_to_one"`으로 결합 관계를 검사하고 중복된 사용자·날짜는 오류로 처리합니다.
-- 결합하지 못한 사용자를 삭제하지 않으며 `개인화 없음`으로 표시합니다.
-- 시간은 KST 시간 단위로, 요일과 기능은 한글로 표시합니다. 시간·요일·기능의 `Unknown`과 빈 값은 `확인 불가`로 표시합니다.
-- 앱 연동용 CSV에는 실제 프로필 기준일이 없습니다. 검증 요약표가 당일 사용을 확인하는 날짜만
-  프로필 기준일로 표시하고, 나머지는 파일 기준일로 표시합니다.
-- 목록은 선호 기능·요일·시간을 요약하고, 행 아래 상세는 프로필 날짜와 판정 기준을 함께 보여줍니다.
-- 활동 비중·집계 활동 수는 앱 연동용 파일에 없으므로 추후 분석용 CSV가 필요합니다.
-- 데이터 안내 메뉴에서 날짜, 사용자 수, 임계값과 개인화 연결 건수를 확인할 수 있습니다.
-- 일괄 발송·대상 체크박스·CSV 내보내기·모델 성능 화면은 포함하지 않습니다.
+### 개인화 코드의 입력과 결과 구분
 
-## 결과 갱신 시 검증
+`notification_features_weekday.csv`는 **전처리 결과이자 개인화 코드의 입력**입니다.
+기존 개인화 코드는 해당 코드의 README 안내대로 이 파일을 스크립트와 같은 `src/notification/` 폴더에 배치해 실행하는 방식입니다.
+대시보드는 이 피처 CSV를 직접 읽지 않고, 개인화 코드가 `src/notification/results/`에 생성한 날짜별 결과를 읽습니다.
+개인화 코드 버전별 실행 방법은 해당 코드의 안내를 따릅니다.
 
-결과를 재생성하거나 모델·개인화 코드를 갱신하면 다음 항목을 확인합니다.
+### 선택: 결과를 다른 위치에 보관한 경우
 
-- 판정 CSV에 필수 컬럼이 있고 확률·임계값은 0~1, `send_flag`는 0 또는 1인지 확인합니다.
-- 두 결과에 동일한 사용자·기준일이 중복되지 않는지 확인합니다.
-- 위험군의 날짜·ID와 개인화 결과의 날짜·ID를 비교해 연결 누락과 추가 사용자를 확인합니다.
-- 개인화 누락은 위험군 행을 삭제하지 않고 화면에 `개인화 없음`으로 표시합니다.
-- `batch_validation_summary.csv`를 포함한다면 실제 날짜별 파일과 함께 갱신합니다.
-  검증표에서 실제 프로필 기준일을 확인할 수 없으면 파일 기준일로 표시합니다.
-- 화면의 기준일 변경·검색·상세 열기 및 데이터 안내가 생성된 결과와 일치하는지 확인합니다.
-- 사용자 수, 날짜 범위, 임계값은 읽어 온 데이터에서 계산하며 특정 실행의 수치를 고정하지 않습니다.
+왼쪽 **데이터 연결 설정**에서 판정 CSV와 개인화 폴더 또는 ZIP 경로를 지정합니다.
+상대 경로는 프로젝트 루트 기준입니다. 기본 경로를 사용한다면 이 설정은 필요 없습니다.
+ZIP에는 날짜별 앱용 CSV가 있어야 하며, 압축 해제 없이 읽으므로 별도 복사·압축 해제 작업은 필요하지 않습니다.
+
+<details>
+<summary>환경 변수로 경로 지정하기</summary>
+
+다른 위치의 결과를 자동으로 연결하고 싶은 경우에만 사용합니다. 아래 예시를 실제 경로에 맞게 바꿉니다.
+
+```powershell
+$env:HILINGUAL_DECISIONS_CSV = '다른폴더/notification_targets_daily_all.csv'
+$env:HILINGUAL_PROFILES_PATH = '다른폴더/개인화결과'
+.\.venv\Scripts\python.exe -m streamlit run .\dashboard\app.py
+```
+
+- 판정 경로: `HILINGUAL_DECISIONS_CSV` → 기본 CSV
+- 개인화 경로: `HILINGUAL_PROFILES_PATH` → 기존 호환용 `HILINGUAL_PROFILES_ZIP` → 기본 폴더
+
+이미 설정한 환경 변수는 기본 경로보다 우선합니다.
+
+</details>
+
+<details>
+<summary>입력 컬럼 및 검증 규칙</summary>
+
+| 구분 | 컬럼 |
+| --- | --- |
+| 판정 CSV 필수 | `user_id`, `reference_date`, `churn_prob`, `threshold`, `send_flag` |
+| 판정 CSV 선택 | `recency_days`, `tenure_days`, `version` |
+| 앱용 개인화 CSV | `user_id`, `preferred_hour`, `preferred_weekday`, `preferred_feature` |
+
+사용자 ID는 문자열로 보존합니다. 판정 기준일은 `YYYY-MM-DD`, 확률·임계값은 0~1, `send_flag`는 0 또는 1이어야 합니다.
+동일한 사용자·기준일 중복은 오류로 처리하고, `actual_churn` 등 실제 정답 컬럼은 화면 데이터에 불러오지 않습니다.
+개인화 시간은 0~23의 정수 또는 미확인 값이며, 요일은 `Mon`~`Sun` 또는 미확인 값입니다.
+개인화 결과를 날짜별 파일 대신 전체일자 CSV로 바꾸면 날짜 컬럼과 입력 로더도 함께 조정해야 합니다.
+
+</details>
+
+## 화면 이용 방법
+
+1. **기준일 선택:** 데이터에 있는 날짜를 선택합니다. 처음에는 최신 날짜가 표시됩니다.
+2. **지표 확인:** 해당 날짜의 분석 사용자 수, 이탈 위험 사용자 수, 위험 사용자 비율을 확인합니다.
+3. **사용자 조회:** 사용자 ID 부분 검색, 예측 확률 내림차순·오름차순 정렬, 10명 단위 페이지 이동을 사용합니다.
+4. **정보 보기:** 사용자 행 아래에서 이용 패턴과 연결 기준을 확인합니다. 다른 사용자를 열면 기존 상세가 접힙니다.
+5. **데이터 안내:** 날짜 범위, 전체 관측 행·고유 사용자 수, 임계값, 개인화 연결·미연결 건수를 확인합니다.
+
+검색은 위험 사용자 목록에만 적용되고 상단 지표는 해당 날짜 전체 기준을 유지합니다.
+날짜·검색·정렬 조건이 바뀌면 첫 페이지로 이동하고 열려 있던 상세정보를 접습니다.
+
+## 데이터를 읽는 기준
+
+| 항목 | 해석 |
+| --- | --- |
+| 이탈 위험 사용자 | 선택한 날짜의 `send_flag=1` 사용자 |
+| 위험 사용자 비율 | 이탈 위험 사용자 수 ÷ 해당 날짜의 분석 사용자 수 |
+| 7일 미접속 예측 확률 | 기준일 이후 7일간 미접속할 위험의 모델 추정값. 실제 이탈 확정 여부와 구분 |
+| 최근 활동 `N일 전` | 오늘이 아닌 선택한 기준일 기준 |
+| 관측 행·고유 사용자 | 같은 사용자가 여러 날짜에 등장할 수 있으므로 구분 |
+
+저장 확률이 반올림될 수 있어 화면에서 임계값을 다시 적용하지 않고 CSV의 판정 결과를 사용합니다.
+임계값·사용자 수·날짜는 입력에서 읽거나 계산하며 특정 실행의 수치로 고정하지 않습니다.
+
+### 개인화 연결과 누락 처리
+
+- **사용자 ID + 개인화 파일명 날짜**가 모두 일치할 때 일대일 왼쪽 결합합니다.
+- 다른 날짜의 개인화 파일을 대신 연결하지 않습니다.
+- **개인화 없음:** 결과 행이 연결되지 않은 경우입니다. 사용자는 위험군 목록에 유지됩니다.
+- **확인 불가:** 결과 행은 있지만 값이 비어 있거나 `Unknown`인 경우입니다.
+- 기능과 요일은 한글로, 시간은 KST로 표시합니다. 대시보드가 실제 발송 일정을 설정하는 것은 아닙니다.
+
+<details>
+<summary>파일 기준일과 실제 프로필 기준일</summary>
+
+앱용 CSV에는 실제 프로필 기준일·활동 비중·집계 활동 수가 없습니다.
+함께 제공된 `batch_validation_summary.csv`에서 당일 프로필 사용이 확인될 때만 실제 프로필 기준일을 표시합니다.
+검증표가 없거나 당일 사용을 확인할 수 없으면 파일 기준일을 표시하고 실제 프로필 기준일은 추정하지 않습니다.
+개인화 생성 단계의 과거 프로필 사용 여부와 상세 근거는 분석용 CSV의 `profile_reference_date`, `status` 등에서 확인합니다.
+
+</details>
+
+## 결과 준비 및 갱신
+
+전체 흐름은 **전처리 → 이탈 예측·위험군 판정 → 개인화 결과 생성 → 대시보드 조회**입니다.
+전처리·모델 실행 방법은 [프로젝트 안내](../README.md), [최종 모델 안내](../final_model/README.md)를 참고합니다.
+
+<details>
+<summary>처음부터 결과를 생성할 때의 라이브러리와 판정 CSV 생성 명령</summary>
+
+대시보드 설치 파일에는 Streamlit·pandas 의존성이 들어 있습니다.
+전처리에는 루트 `requirements.txt`, 최종 판정에는 scikit-learn·XGBoost가 추가로 필요합니다.
+처음 전체 환경을 준비할 때는 함께 설치할 수 있습니다.
+
+```powershell
+.\.venv\Scripts\python.exe -X utf8 -m pip install -r .\requirements.txt -r .\dashboard\requirements.txt scikit-learn xgboost
+```
+
+네 모델 비교·EDA까지 실행한다면 관련 안내에 따라 CatBoost·Matplotlib·SciPy도 준비합니다.
+패키지를 추가 설치하면 버전이 바뀔 수 있으므로 재현 결과를 비교할 때는 실행 시점의 버전을 함께 기록합니다.
+전처리 완료 후 다음 명령으로 대시보드 기본 위치에 판정 결과를 생성합니다.
+
+```powershell
+.\.venv\Scripts\python.exe -u -X utf8 .\final_model\export_notification_targets.py .\processed_kst\churn_features.csv .\processed_kst\notification_targets
+```
+
+이 명령은 XGBoost 28일 버전의 Seed 0~4를 학습하고, Validation 평균 확률에서 Youden 임계값을 선정합니다.
+전체일자 판정 CSV와 `by_date/`의 날짜별 위험군 CSV를 생성합니다.
+입력·출력 경로는 명령 인자로 지정한 값이며 모델 코드가 특정 폴더로 고정한 것은 아닙니다.
+개인화 실행 방식은 담당 코드의 안내를 따르고, 생성된 날짜별 앱용 CSV를 위 기본 폴더에 연결합니다.
+
+</details>
+
+결과를 다시 생성한 뒤 페이지를 새로고침합니다.
+CSV·ZIP의 수정 시각과 용량, 개인화 폴더의 날짜별 파일 추가·삭제·수정을 확인해 캐시를 갱신합니다.
+
+### 갱신 후 확인
+
+- 사용자·기준일 중복 및 개인화 연결·미연결 건수를 확인합니다.
+- 화면의 날짜·사용자 수·임계값이 생성 결과와 일치하는지 확인합니다.
+- 날짜 변경·검색·정렬·상세 조회가 동작하는지 확인합니다.
+- 생성 CSV·ZIP·NPZ·가상환경은 문서 커밋에 포함하지 않습니다.
+
+| 문제 | 확인할 내용 |
+| --- | --- |
+| `No module named streamlit` | 실행에 사용하는 동일한 `.venv`에 대시보드 라이브러리 설치 |
+| 판정 CSV를 찾지 못함 | 판정 결과 생성 여부와 전체일자 CSV 경로 |
+| 개인화 없음·연결 경고 | 결과 폴더, 파일명 날짜, 해당 사용자 ID |
+| 이전 결과가 표시됨 | 연결 경로·환경 변수·실제 파일 갱신 여부 및 새로고침 |
