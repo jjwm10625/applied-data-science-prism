@@ -360,6 +360,10 @@ flowchart LR
 
 ### 실행 방법
 
+실제 실행 시 `notification_features_weekday.csv` 파일을 `personalized_notification.py` 스크립트와 같은 디렉터리(`src/notification/`)에 준비해야 해요.
+
+프로젝트 최상위 폴더에서 아래 명령어를 실행해 주세요.
+
 ```bash
 cp processed_kst/notification_features_weekday.csv \
   src/notification/notification_features_weekday.csv
